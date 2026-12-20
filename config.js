@@ -4,7 +4,7 @@
  * LOCAL_DIRS    složky s cestami pro lokální vývoj (relativně ke kořeni projektu 23_Cesty).
  */
 window.CESTY_CONFIG = {
-  CLIENT_ID: "",
+  CLIENT_ID: "140471939581-ph68gj8hpgcrpfivi3b4a841ms71n1f9.apps.googleusercontent.com",
   SCOPE: "https://www.googleapis.com/auth/drive",
   MAPY_API_KEY: "",
   LOCAL_DIRS: ["cesty/", "06_test/cesty/"],
