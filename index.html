@@ -1,0 +1,40 @@
+<!DOCTYPE html>
+<html lang="cs">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content">
+<meta name="theme-color" content="#0f6e6a">
+<meta name="color-scheme" content="light dark">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' https://unpkg.com https://accounts.google.com/gsi/client; style-src 'self' 'unsafe-inline' https://unpkg.com https://accounts.google.com/gsi/style; img-src 'self' blob: data: https:; connect-src 'self' https://unpkg.com https://www.googleapis.com https://accounts.google.com https://oauth2.googleapis.com https://api.mapy.com https://tile.openstreetmap.org; frame-src https://accounts.google.com; worker-src 'self'; manifest-src 'self'; base-uri 'self'; form-action 'none'">
+<title>Cesty</title>
+<!--
+  Cesty – mobilní aplikace (PWA) projektu 23_Cesty: itinerář po dnech, mapa, bezlepková místa, ubytování, balení, výdaje.
+  Data: složky cest s cesta.json (formát SCHEMA_cesta.md). Kód je statický, data cest v něm nejsou.
+  Soubory: config.js · trip.js (formát, odkazy) · store.js (čtení, offline cache) · app.js (UI) · sw.js (offline)
+-->
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" type="image/png" href="icons/icon-192.png">
+<link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" crossorigin="">
+<link rel="stylesheet" href="app.css">
+</head>
+<body>
+<header id="bar">
+  <button id="bBack" class="ico hidden" aria-label="Zpět">←</button>
+  <div class="ttl"><h1 id="bTitle">Cesty</h1><small id="bSub"></small></div>
+  <span id="bStatus" class="status" aria-live="polite"></span>
+  <button id="bSync" class="ico" aria-label="Obnovit">⟳</button>
+  <button id="bSet" class="ico" aria-label="Nastavení">⚙</button>
+</header>
+<nav id="tabs" class="hidden"></nav>
+<main id="view"></main>
+<div id="scrim" class="hidden"></div>
+<section id="sheet" class="hidden" role="dialog" aria-modal="true"></section>
+<div id="toast" role="status" aria-live="polite"></div>
+<noscript><p style="padding:20px">Aplikace potřebuje zapnutý JavaScript.</p></noscript>
+<script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js" crossorigin=""></script>
+<script src="config.js"></script>
+<script src="trip.js"></script>
+<script src="store.js"></script>
+<script src="app.js"></script>
+</body>
+</html>

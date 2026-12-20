@@ -1,0 +1,70 @@
+{
+  "popis": "Šablona seznamu na balení (vzor PackPoint). 'vzdy' = každá cesta; ostatní klíče = meta.aktivity. 'na_osobu' = položka pro každého cestovatele.",
+  "vzdy": [
+    {"kategorie": "Doklady", "polozka": "Občanský průkaz / pas", "na_osobu": true},
+    {"kategorie": "Doklady", "polozka": "Kartička pojišťovny / cestovní pojištění", "na_osobu": true},
+    {"kategorie": "Doklady", "polozka": "Platební karta + hotovost v místní měně"},
+    {"kategorie": "Doklady", "polozka": "Rezervace ubytování a jízdenky (offline v mobilu)"},
+    {"kategorie": "Bezlepek", "polozka": "Karta celiaka v jazyce země"},
+    {"kategorie": "Bezlepek", "polozka": "BL svačiny na cestu a první den"},
+    {"kategorie": "Bezlepek", "polozka": "Sáčky do toustovače / vlastní pečivo"},
+    {"kategorie": "Oblečení", "polozka": "Spodní prádlo a ponožky (dny + 1)", "na_osobu": true},
+    {"kategorie": "Oblečení", "polozka": "Trička", "na_osobu": true},
+    {"kategorie": "Oblečení", "polozka": "Bunda do deště", "na_osobu": true},
+    {"kategorie": "Oblečení", "polozka": "Pyžamo", "na_osobu": true},
+    {"kategorie": "Hygiena", "polozka": "Kartáček a pasta", "na_osobu": true},
+    {"kategorie": "Hygiena", "polozka": "Opalovací krém"},
+    {"kategorie": "Lékárna", "polozka": "Léky na bolest a teplotu"},
+    {"kategorie": "Lékárna", "polozka": "Náplasti, dezinfekce"},
+    {"kategorie": "Lékárna", "polozka": "Pravidelné léky", "na_osobu": true},
+    {"kategorie": "Elektronika", "polozka": "Nabíječky telefonů"},
+    {"kategorie": "Elektronika", "polozka": "Powerbanka"},
+    {"kategorie": "Elektronika", "polozka": "Cestovní adaptér (podle země)"}
+  ],
+  "mesto": [
+    {"kategorie": "Oblečení", "polozka": "Pohodlné boty na chození", "na_osobu": true},
+    {"kategorie": "Ostatní", "polozka": "Malý batoh na den"}
+  ],
+  "turistika": [
+    {"kategorie": "Oblečení", "polozka": "Trekové boty", "na_osobu": true},
+    {"kategorie": "Oblečení", "polozka": "Funkční vrstva / mikina", "na_osobu": true},
+    {"kategorie": "Ostatní", "polozka": "Láhev na vodu", "na_osobu": true},
+    {"kategorie": "Ostatní", "polozka": "Offline mapy v Mapy.com"},
+    {"kategorie": "Lékárna", "polozka": "Repelent, klíšťata – pinzeta"}
+  ],
+  "plavani": [
+    {"kategorie": "Oblečení", "polozka": "Plavky", "na_osobu": true},
+    {"kategorie": "Ostatní", "polozka": "Ručník / osuška", "na_osobu": true},
+    {"kategorie": "Oblečení", "polozka": "Pantofle do vody", "na_osobu": true}
+  ],
+  "lyze": [
+    {"kategorie": "Oblečení", "polozka": "Lyžařská bunda a kalhoty", "na_osobu": true},
+    {"kategorie": "Oblečení", "polozka": "Rukavice, čepice, nákrčník", "na_osobu": true},
+    {"kategorie": "Ostatní", "polozka": "Helma a brýle", "na_osobu": true}
+  ],
+  "kolo": [
+    {"kategorie": "Ostatní", "polozka": "Helma", "na_osobu": true},
+    {"kategorie": "Ostatní", "polozka": "Duše, pumpa, zámek"}
+  ],
+  "auto": [
+    {"kategorie": "Doklady", "polozka": "Řidičský průkaz, technický průkaz, zelená karta"},
+    {"kategorie": "Doklady", "polozka": "Dálniční známky (elektronické) podle trasy"},
+    {"kategorie": "Ostatní", "polozka": "Držák a kabel na telefon do auta"}
+  ],
+  "letadlo": [
+    {"kategorie": "Doklady", "polozka": "Palubní vstupenky", "na_osobu": true},
+    {"kategorie": "Hygiena", "polozka": "Tekutiny do 100 ml v sáčku"},
+    {"kategorie": "Bezlepek", "polozka": "BL jídlo na palubu (objednat BL menu u aerolinky)"}
+  ],
+  "vlak": [
+    {"kategorie": "Bezlepek", "polozka": "BL jídlo do vlaku"}
+  ],
+  "kemp": [
+    {"kategorie": "Ostatní", "polozka": "Stan, spacáky, karimatky"},
+    {"kategorie": "Ostatní", "polozka": "Vařič a nádobí (vlastní kvůli kontaminaci lepkem)"},
+    {"kategorie": "Ostatní", "polozka": "Čelovka", "na_osobu": true}
+  ],
+  "prace": [
+    {"kategorie": "Elektronika", "polozka": "Notebook a nabíječka"}
+  ]
+}
