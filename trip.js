@@ -55,7 +55,38 @@ const Trip = (() => {
     t.byId = Object.fromEntries(t.mista.map(p => [p.id, p]));
     t.ubytById = Object.fromEntries(t.ubytovani.map(u => [u.id, u]));
     for(const d of t.dny) d.polozky = d.polozky || [];
+    mergePacking(t);
     return t;
+  }
+
+  /* ----- balení: jeden společný seznam, každá osoba má své zaškrtnutí -----
+   * kdo = "kazdy" (každý zvlášť) | "vsichni" (společná věc, stačí jednou) | <jméno>; sbalil = {<jméno>: true}.
+   * zabaleno se z toho dopočítává a zůstává v souboru kvůli starším verzím a skriptům. */
+  const names = t => (t.meta.cestovatele || []).map(c => typeof c === "string" ? c : c.jmeno);
+  const packFor = (b, n) => b.kdo === "kazdy" || b.kdo === "vsichni" || !b.kdo || b.kdo === n;
+  function packDone(t, b){
+    const s = b.sbalil || {}, l = names(t);
+    if(b.kdo === "kazdy") return l.length > 0 && l.every(n => s[n]);
+    if(b.kdo && b.kdo !== "vsichni") return !!s[b.kdo];
+    return Object.values(s).some(Boolean);
+  }
+  /** Převod staršího seznamu (řádek pro každou osobu zvlášť) na společný. Vrací {staré id: {id, jmeno}} pro změny čekající ve frontě. */
+  function mergePacking(t){
+    const l = names(t), alias = {}, grp = {};
+    for(const b of t.baleni || []){
+      if(b.zabaleno && !b.sbalil){   // staré zaškrtnutí bez osoby: u společné věci připsat tomu, kdo ji zaškrtl
+        const n = l.includes(b.kdo) ? b.kdo : l.find(x => x[0] === b.zmenil) || l[0];
+        if(n) b.sbalil = b.kdo === "kazdy" ? Object.fromEntries(l.map(x => [x, true])) : {[n]: true};
+      }
+      if(l.includes(b.kdo)){ const k = [b.kategorie || "", b.polozka || "", b.pocet || 1].join("|").toLowerCase(); (grp[k] = grp[k] || []).push(b); }
+    }
+    if(l.length > 1) for(const g of Object.values(grp)){
+      if(!l.every(n => g.some(b => b.kdo === n))) continue;   // sloučit jen řádky, které dohromady pokrývají všechny
+      const f = g[0], s = {}; for(const b of g){ alias[b.id] = {id: f.id, jmeno: b.kdo}; if(b.sbalil && b.sbalil[b.kdo]) s[b.kdo] = true; }
+      f.kdo = "kazdy"; if(Object.keys(s).length) f.sbalil = s; else delete f.sbalil;
+      f.zabaleno = packDone(t, f); t.baleni = t.baleni.filter(b => b === f || !g.includes(b));
+    }
+    return alias;
   }
 
   /** Skupina v seznamu cest podle stavu a data: probiha / budouci / archiv. */
@@ -154,12 +185,14 @@ const Trip = (() => {
 
   /** Návrh seznamu na balení ze šablony podle aktivit a cestovatelů (položky, které v seznamu ještě nejsou). */
   function packingFromTemplate(t, tpl){
-    const keys = ["vzdy", ...(t.meta.aktivity || [])], have = new Set(t.baleni.map(b => (b.polozka + "|" + (b.kdo || "")).toLowerCase())), out = [];
+    const keys = ["vzdy", ...(t.meta.aktivity || [])], l = names(t), out = [], all = t.baleni.map(b => ({p: String(b.polozka).toLowerCase(), kdo: b.kdo || "vsichni"}));
     let n = t.baleni.length;
     for(const k of keys) for(const it of tpl[k] || []){
-      const kdo = it.na_osobu && t.meta.cestovatele.length ? t.meta.cestovatele : ["vsichni"];
+      const p = it.polozka.toLowerCase(), ma = all.filter(x => x.p === p); if(ma.some(x => x.kdo === "kazdy" || x.kdo === "vsichni")) continue;
+      // osobní věc: jeden řádek „každý zvlášť“; když ji už má jen někdo, doplní se ostatním
+      const kdo = !it.na_osobu || !l.length ? (ma.length ? [] : ["vsichni"]) : ma.length ? l.filter(n => !ma.some(x => x.kdo === n)) : l.length > 1 ? ["kazdy"] : l;
       for(const who of kdo){
-        const key = (it.polozka + "|" + who).toLowerCase(); if(have.has(key)) continue; have.add(key);
+        all.push({p, kdo: who});
         out.push({id: "b" + (++n), kategorie: it.kategorie, polozka: it.polozka, kdo: who, zabaleno: false, zdroj: "sablona"});
       }
     }
@@ -193,6 +226,7 @@ const Trip = (() => {
       const c = t[o.col] = t[o.col] || []; let x = c.find(y => y.id === o.id);
       if(!x){ if(!o.novy) return false; x = {id: o.id, pridal: o.kdo}; c.push(x); } else if(!o.tise) x.zmenil = o.kdo;
       put(x, o.set); if(!o.tise) x.zmeneno = o.cas;
+      if(o.col === "baleni") x.zabaleno = packDone(t, x);   // po změně „Kdo“ přepočítat
     },
     del(t, o){
       const c = t[o.col] || [], i = c.findIndex(y => y.id === o.id); if(i < 0) return false;
@@ -228,6 +262,13 @@ const Trip = (() => {
       const d = t.dny.find(x => x.datum === o.den); if(!d) return false; let last = "";
       d.polozky = (d.polozky || []).map((x, i) => ({x, i, c: last = x.cas || last})).sort((p, q) => p.c.localeCompare(q.c) || p.i - q.i).map(p => p.x);
     },
+    /** Zaškrtnutí v balení za jednu osobu – samostatná operace, aby se telefony navzájem nepřepisovaly. */
+    pack(t, o){
+      const b = (t.baleni || []).find(x => x.id === o.id); if(!b || !names(t).includes(o.osoba)) return false;
+      const s = {...(b.sbalil || {})}; if(o.on) s[o.osoba] = true; else delete s[o.osoba];
+      if(Object.keys(s).length) b.sbalil = s; else delete b.sbalil;
+      b.zabaleno = packDone(t, b); b.zmenil = o.kdo; b.zmeneno = o.cas;
+    },
     /** Hromadné přidání (import výdajů) = jeden řádek v historii. */
     bulk(t, o){ const c = t[o.col] = t[o.col] || []; for(const x of o.zaznamy) if(!c.some(y => y.id === x.id)){ const n = {id: x.id, pridal: o.kdo, zmeneno: o.cas}; put(n, x.set); c.push(n); } },
     root(t, o){ put(t, o.set); },
@@ -246,7 +287,7 @@ const Trip = (() => {
       const l = t.meta.cestovatele || [], i = l.findIndex(c => (typeof c === "string" ? c : c.jmeno) === o.z);
       if(i < 0 || l.some(c => (typeof c === "string" ? c : c.jmeno) === o.na)) return false;
       if(typeof l[i] === "string") l[i] = o.na; else l[i].jmeno = o.na;
-      for(const b of t.baleni || []) if(b.kdo === o.z) b.kdo = o.na;
+      for(const b of t.baleni || []) { if(b.kdo === o.z) b.kdo = o.na; if(b.sbalil && o.z in b.sbalil){ b.sbalil[o.na] = b.sbalil[o.z]; delete b.sbalil[o.z]; } }
       for(const v of t.vydaje || []){ if(v.zaplatil === o.z) v.zaplatil = o.na; if(v.za_koho) v.za_koho = v.za_koho.map(p => p === o.z ? o.na : p); }
     },
   };
@@ -255,13 +296,19 @@ const Trip = (() => {
     const t = JSON.parse(text), done = [], failed = [];
     if(!t || !t.meta || !Array.isArray(t.dny) || !Array.isArray(t.mista)) throw new Error("Soubor cesta.json má neočekávaný obsah – neukládám.");
     t.zmeny = t.zmeny || []; const have = new Set(t.zmeny.map(z => z.id));
-    for(const o of ops){
+    const alias = mergePacking(t);
+    for(let o of ops){
       if(have.has(o.uid)) continue;
+      const orig = o;
+      if(o.op === "set" && o.col === "baleni" && !o.novy && o.set && "zabaleno" in o.set){   // zaškrtnutí uložené ve frontě starší verzí
+        const a = alias[o.id], b = t.baleni.find(x => x.id === (a ? a.id : o.id)), l = names(t);
+        o = {...o, op: "pack", id: a ? a.id : o.id, on: !!o.set.zabaleno, osoba: a ? a.jmeno : b && l.includes(b.kdo) ? b.kdo : l.find(n => n[0] === o.kdo) || l[0]};
+      }
       const before = pairs(t);
-      if(!OPS[o.op] || OPS[o.op](t, o) === false){ failed.push(o); continue; }
+      if(!OPS[o.op] || OPS[o.op](t, o) === false){ failed.push(orig); continue; }
       const after = pairs(t);
       if(o.op !== "moveDay") for(const d of t.dny) for(const x of d.polozky || []) if(x.doprava && x.id in before && before[x.id] !== after[x.id]) x.doprava.overit = true;
-      t.zmeny.push({id: o.uid, cas: o.cas, kdo: o.kdo, popis: o.popis}); done.push(o);
+      t.zmeny.push({id: o.uid, cas: o.cas, kdo: o.kdo, popis: o.popis}); done.push(orig);
     }
     if(!done.length) return {text: null, done, failed, t};
     t.zmeny = t.zmeny.slice(-MAX_ZMEN);
@@ -300,6 +347,6 @@ const Trip = (() => {
 
   const money = (n, cur) => (Math.round(n * 100) / 100).toLocaleString("cs-CZ", {minimumFractionDigits: Number.isInteger(Math.round(n * 100) / 100) ? 0 : 2, maximumFractionDigits: 2}) + (cur ? " " + cur : "");
 
-  return {TYPY, BL, ZPUSOB, DOPRAVA, DAY_CLR, SKUPINY, RADKY, today, fmtD, fmtRange, days, normalize, phase, hasPos, links, dayPoints, focusPoints, dayMode, expenses, packingFromTemplate, money, age,
+  return {TYPY, BL, ZPUSOB, DOPRAVA, DAY_CLR, SKUPINY, RADKY, today, fmtD, fmtRange, days, normalize, phase, hasPos, links, dayPoints, focusPoints, dayMode, expenses, packDone, packFor, packingFromTemplate, money, age,
     applyOps, findItem, placesByDay, fixedTransport, parsePos, newId, budget, rowOf, daysOutside};
 })();

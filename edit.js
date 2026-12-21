@@ -22,6 +22,11 @@ async function askWho(){
 
 /* ===================== fronta změn a ukládání ===================== */
 const opsKey = rec => "ops|" + rec.ns + "|" + rec.key;
+/* Kontrola po uložení: Disk neumí zápis zamknout, takže dva telefony ve stejný okamžik se mohou přepsat. Telefon si proto hodinu
+ * pamatuje odeslané změny (rec.sent) a když v nové verzi z Disku chybí, vrátí je do fronty. Podle uid se žádná neprovede dvakrát. */
+const sentKey = rec => "sent|" + rec.ns + "|" + rec.key, SENT_MS = 36e5;
+const sentOps = rec => (rec.sent || []).filter(s => Date.now() - s.kdy < SENT_MS).map(s => s.op);
+function lostOps(rec, text){ const l = sentOps(rec); if(!l.length) return []; const have = new Set([...(JSON.parse(text).zmeny || []).map(z => z.id), ...(rec.ops || []).map(o => o.uid)]); return l.filter(o => !have.has(o.uid)); }
 const canEdit = () => !!(S.rec && S.rec.canEdit !== false);
 /** Znovu sestaví zobrazenou cestu = uložený text + čekající změny. */
 function rebuild(rec){
@@ -53,15 +58,18 @@ async function flushAll(){
   if(S.store.kind !== "drive" || flushAll.on) return;
   const todo = S.trips.filter(r => r.ops && r.ops.length); if(!todo.length) return saveStatus();
   if(!S.store.hasToken()){ S.needLogin = true; saveStatus(); return; }
-  flushAll.on = true; let err = null, again = false;
+  flushAll.on = true; let err = null, again = false, saved = false;
   for(const rec of todo){
     try{
       const batch = [...rec.ops]; let failed = [];
       const bk = "bak|" + rec.key, last = await Cache.get(bk).catch(() => 0), del = batch.some(o => /^del/.test(o.op));
       // záloha: vždy před přepsáním cizí verze a před mazáním; u vlastních po sobě jdoucích změn nejvýš jednou za 10 minut
-      const res = await S.store.save(rec, text => { const r = Trip.applyOps(text, batch); failed = r.failed; return r.text; }, foreign => foreign || del || !last || Date.now() - last > 6e5);
+      const res = await S.store.save(rec, text => { const r = Trip.applyOps(text, [...sentOps(rec).filter(o => !batch.some(b => b.uid === o.uid)), ...batch]); failed = r.failed.filter(o => batch.includes(o)); return r.text; }, foreign => foreign || del || !last || Date.now() - last > 6e5);
       if(res.bak) await Cache.set(bk, Date.now()).catch(() => {});
       rec.text = res.text; rec.md5 = res.md5; rec.ops = rec.ops.filter(o => !batch.includes(o));
+      const ok = batch.filter(o => !failed.includes(o)), ids = new Set(ok.map(o => o.uid));
+      rec.sent = [...(rec.sent || []).filter(s => Date.now() - s.kdy < SENT_MS && !ids.has(s.op.uid)), ...ok.map(op => ({op, kdy: Date.now()}))];
+      await Cache.set(sentKey(rec), rec.sent).catch(() => {}); saved = true;
       await saveLocal(rec); await Cache.set(opsKey(rec), rec.ops); rebuild(rec);
       if(failed.length) toast("Neprovedeno (někdo mezitím změnil totéž): " + failed.map(o => o.popis).join("; "), 7000);
       else if(res.foreign) toast("Uloženo a sloučeno se změnami ostatních.");
@@ -69,6 +77,7 @@ async function flushAll(){
     }catch(e){ err = e; if(e instanceof AuthError){ S.needLogin = true; break; } }
   }
   flushAll.on = false; refresh();
+  if(saved){ clearTimeout(flushAll.chk); flushAll.chk = setTimeout(() => sync(true), 2500 + Math.random() * 2500); }   // ověřit, že zápis nikdo nepřepsal (náhodný odstup, ať se telefony znovu nestřetnou)
   if(err){ saveStatus(`neuloženo ${pendingCount()} – ⟳`); if(!(err instanceof AuthError)){ toast("Neuloženo, změny čekají v telefonu: " + err.message, 5000); clearTimeout(planFlush.h); planFlush.h = setTimeout(flushAll, 30000); } else toast("Pro uložení se přihlas (⟳). Změny čekají v telefonu.", 5000); }
   else { saveStatus("uloženo ✓"); setTimeout(() => { if(!pendingCount()) status(""); }, 2500); if(again) planFlush(500); }
 }
@@ -367,7 +376,7 @@ function editTransport(id){
   return editRec("doprava", id, "doprava", [{k: "typ", label: "Typ", type: "sel", opts: [["let", "✈️ let"], ["vlak", "🚆 vlak"], ["bus", "🚌 bus"], ["auto", "🚗 auto"], ["lod", "⛴️ loď"], ["pujcovna", "🔑 půjčovna"], ["jine", "🧭 jiné"]]}, {k: "odkud", label: "Odkud"}, {k: "kam", label: "Kam"}, {k: "odjezd", label: "Odjezd", type: "dt"}, {k: "prijezd", label: "Příjezd", type: "dt"},
     {k: "cislo", label: "Číslo spoje"}, {k: "rezervace", label: "Rezervace"}, {k: "cena", label: "Cena", type: "num"}, {k: "mena", label: "Měna", type: "sel", opts: ["", ...MENY()]}, {k: "poznamka", label: "Poznámka", type: "area"}], {typ: "auto", mena: S.trip.meta.mena}, o => `${o.odkud || ""} → ${o.kam || ""}`);
 }
-function editPack(id){
+function editPack(id, komu){
   const kat = [...new Set([...S.trip.baleni.map(b => b.kategorie || "Ostatní"), "Ostatní"])];
-  return editRec("baleni", id, "balení", [{k: "polozka", label: "Položka", req: true}, {k: "kategorie", label: "Kategorie", type: "sel", opts: kat}, {k: "kdo", label: "Kdo", type: "sel", opts: [["vsichni", "všichni"], ...S.trip.meta.cestovatele]}, {k: "pocet", label: "Počet", type: "num"}], {kategorie: kat[0], kdo: "vsichni", zdroj: "uzivatel"}, o => o.polozka);
+  return editRec("baleni", id, "balení", [{k: "polozka", label: "Položka", req: true}, {k: "kategorie", label: "Kategorie", type: "sel", opts: kat}, {k: "kdo", label: "Kdo", type: "sel", opts: [["kazdy", "každý zvlášť"], ["vsichni", "společná věc – stačí jednou"], ...S.trip.meta.cestovatele]}, {k: "pocet", label: "Počet", type: "num"}], {kategorie: kat[0], kdo: komu || "kazdy", zdroj: "uzivatel"}, o => o.polozka);
 }

@@ -1,7 +1,7 @@
 /* sw.js – service worker aplikace Cesty: aplikace funguje i bez připojení.
  * Ukládá soubory aplikace, knihovnu Leaflet a prohlížené mapové dlaždice (max. TILE_MAX). Data cest jsou v IndexedDB (store.js).
  * Při změně kteréhokoli souboru aplikace zvyš VERSION. */
-const VERSION = "cesty-2026-12-21-c";
+const VERSION = "cesty-2026-12-21-d";
 const TILES = "cesty-tiles", TILE_MAX = 3000, FOTO = "cesty-foto", FOTO_MAX = 400, OCR = "cesty-ocr-1";   // OCR: čtečka screenshotů (asi 6 MB), uloží se až při prvním použití
 const SHELL = ["./", "index.html", "app.css", "app.js", "trip.js", "store.js", "edit.js", "vydaje.js", "tisk.js", "config.js", "manifest.webmanifest", "baleni_sablona.json",
   "icons/icon-192.png", "icons/icon-512.png", "icons/maskable-512.png",
