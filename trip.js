@@ -211,12 +211,15 @@ const Trip = (() => {
     delItem(t, o){ const f = findItem(t, o.id); if(!f) return false; f.d.polozky.splice(f.i, 1); },
     day(t, o){ const d = t.dny.find(x => x.datum === o.den); if(!d) return false; put(d, o.set); d.zmenil = o.kdo; d.zmeneno = o.cas; },
     /** Přesun celého dne: program se přesune na jiné datum a dny mezi nimi se posunou.
-     *  Datum a ubytování (noc) zůstávají na svém místě, protože jsou vázané na rezervace. */
+     *  Datum, fotky a ubytování (noc) zůstávají na svém místě, protože jsou vázané na rezervace. */
     moveDay(t, o){
       const a = t.dny.findIndex(d => d.datum === o.z), b = t.dny.findIndex(d => d.datum === o.na); if(a < 0 || b < 0 || a === b) return false;
-      const prog = t.dny.map(({datum, ubytovani, ...p}) => p); const [x] = prog.splice(a, 1); x.zmenil = o.kdo; x.zmeneno = o.cas; prog.splice(b, 0, x);
-      t.dny = t.dny.map((d, i) => ({datum: d.datum, ...prog[i], ...(d.ubytovani ? {ubytovani: d.ubytovani} : {})}));
+      const prog = t.dny.map(({datum, ubytovani, fotky, ...p}) => p); const [x] = prog.splice(a, 1); x.zmenil = o.kdo; x.zmeneno = o.cas; prog.splice(b, 0, x);
+      t.dny = t.dny.map((d, i) => ({datum: d.datum, ...prog[i], ...(d.ubytovani ? {ubytovani: d.ubytovani} : {}), ...(d.fotky ? {fotky: d.fotky} : {})}));
     },
+    /** Fotka z cesty ke dni; odebrání smaže jen odkaz, soubor ve foto/ na Disku zůstává. */
+    foto(t, o){ const d = t.dny.find(x => x.datum === o.den); if(!d) return false; d.fotky = d.fotky || []; if(!d.fotky.some(f => f.soubor === o.foto.soubor)) d.fotky.push({...o.foto, pridal: o.kdo}); },
+    delFoto(t, o){ const d = t.dny.find(x => x.datum === o.den), i = d && d.fotky ? d.fotky.findIndex(f => f.soubor === o.soubor) : -1; if(i < 0) return false; d.fotky.splice(i, 1); if(!d.fotky.length) delete d.fotky; },
     /** Seřadí program dne podle času; položka bez času zůstává za tou, za kterou byla. */
     sortDay(t, o){
       const d = t.dny.find(x => x.datum === o.den); if(!d) return false; let last = "";

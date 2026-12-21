@@ -3,7 +3,7 @@
  * Úpravy, ukládání a tažení jsou v edit.js, záložka Výdaje ve vydaje.js.
  */
 "use strict";
-const APP_VERSION = "0.3.0";
+const APP_VERSION = "0.4.0";
 const CFG = window.CESTY_CONFIG || {};
 const $ = s => document.querySelector(s);
 const esc = s => String(s == null ? "" : s).replace(/[&<>"']/g, c => ({"&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;"}[c]));
@@ -75,10 +75,11 @@ function openSettings(){
     ${IS_DEV || !d ? `<p><button class="btn" id="sSrc">Přepnout na ${d ? "lokální soubory (vývoj)" : "Google Disk"}</button></p>` : ""}
     <p><b>Kdo upravuje v tomto telefonu:</b></p><div class="chips">${LIDE.map(k => `<button data-kdo="${esc(k)}" class="${k === me() ? "on" : ""}">${esc(k)}</button>`).join("")}</div>
     <p class="muted small">Cesty jsou soubory cesta.json na Google Disku, které jsou tvoje nebo ti je někdo nasdílel. Úpravy se ukládají na Disk, předchozí verze zůstává ve složce kos. Bez signálu změny počkají v telefonu.</p>
-    <p class="muted small">Cesty ${APP_VERSION}</p>`;
+    <div class="fbtn"><button class="btn" id="sHelp">Nápověda</button></div><p class="muted small">Cesty ${APP_VERSION}</p>`;
   $("#sheet").classList.remove("hidden"); $("#scrim").classList.remove("hidden");
   $("#sheet").querySelectorAll("[data-kdo]").forEach(x => x.onclick = () => { localStorage.setItem("cesty_kdo", x.dataset.kdo); openSettings(); });
   const b = id => document.getElementById(id);
+  b("sHelp").onclick = openHelp;
   if(b("sIn")) b("sIn").onclick = () => { closeSheet(); login(); };
   if(b("sOut")) b("sOut").onclick = () => { S.store.signOut(); closeSheet(); toast("Odhlášeno"); route(); };
   if(b("sSrc")) b("sSrc").onclick = async () => { localStorage.setItem("cesty_src", d ? "local" : "drive"); S.store = STORES[d ? "local" : "drive"](); closeSheet(); await loadCached(); route(); sync(); };
@@ -139,7 +140,7 @@ function renderTrip(){
 const tripHash = (tab, extra = "") => `#t=${encodeURIComponent(currentKey())}&tab=${tab}${extra}`;
 function currentKey(){ return new URLSearchParams(location.hash.slice(1)).get("t"); }
 
-function blBadge(p){ return p && p.bezlepek ? `<span class="bl ${Trip.BL[p.bezlepek.uroven] ? Trip.BL[p.bezlepek.uroven].cls : ""}">${esc((Trip.BL[p.bezlepek.uroven] || {txt: "BL"}).txt)}</span>` : ""; }
+function blBadge(p){ return p && p.bezlepek ? `<span class="bl ${Trip.BL[p.bezlepek.uroven] ? Trip.BL[p.bezlepek.uroven].cls : ""}${p.bezlepek.overeno ? "" : " blq"}">${esc((Trip.BL[p.bezlepek.uroven] || {txt: "BL"}).txt)}${p.bezlepek.overeno ? "" : " – neověřeno"}</span>` : ""; }
 function typIco(p){ return (Trip.TYPY[p && p.typ] || Trip.TYPY.jine).ico; }
 function navBtns(p){
   if(!Trip.hasPos(p)) return `<span class="muted">bez souřadnic</span>`;
@@ -165,13 +166,15 @@ function renderItin(){
       <ol class="items" data-list>${items || `<li class="muted">Bez programu</li>`}</ol>
       <div class="dact">
         ${pts.length >= 2 ? `<a class="nb google" href="${Trip.links.routeGoogle(pts, mode.google)}" target="_blank" rel="noopener">Trasa Google</a><a class="nb mapy" href="${Trip.links.routeMapy(pts, mode.mapy)}" target="_blank" rel="noopener">Trasa Mapy.com</a>` : ""}
-        <a class="nb" href="${tripHash("mapa", "&den=" + d.datum)}">Na mapě</a>${canEdit() ? `<button class="nb" data-add="${esc(d.datum)}">＋ Bod</button>` : ""}
+        <a class="nb" href="${tripHash("mapa", "&den=" + d.datum)}">Na mapě</a>${canEdit() ? `<button class="nb" data-add="${esc(d.datum)}">＋ Bod</button><label class="nb">📷 Fotky<input type="file" accept="image/*" multiple hidden data-fup="${esc(d.datum)}"></label>` : ""}
       </div>
-      ${up ? `<div class="stay" data-place="${esc(up.id)}">🛏️ ${esc(up.nazev)}</div>` : ""}
+      ${up ? `<div class="stay" data-place="${esc(up.id)}">🛏️ ${esc(up.nazev)}</div>` : ""}${(d.fotky || []).length ? `<div class="fots">${d.fotky.map(f => `<button data-fo="${esc(d.datum + "|" + f.soubor)}"><img data-foto="${esc(d.datum + "|" + f.soubor)}" alt="Fotka z cesty"></button>`).join("")}</div>` : ""}
     </section>`;
   }).join("");
   $("#view").innerHTML = `<div class="pad">${html || `<p class="empty">Itinerář je prázdný.</p>`}</div>`;
-  bindPlaces();
+  bindPlaces(); loadThumbs($("#view"));
+  document.querySelectorAll("[data-fup]").forEach(x => x.onchange = () => addDayPhotos(x.dataset.fup, [...x.files]));
+  document.querySelectorAll("[data-fo]").forEach(x => x.onclick = () => openPhoto(...x.dataset.fo.split("|")));
   const sk = currentKey() + "|itin"; if(S.shown !== sk){ S.shown = sk; const td = document.getElementById("den-" + dnes); if(td) td.scrollIntoView({block: "start"}); }   // na dnešek jen při otevření
 }
 
@@ -288,9 +291,14 @@ function renderPack(){
   const t = S.trip, by = {};
   for(const b of t.baleni) (by[b.kategorie || "Ostatní"] = by[b.kategorie || "Ostatní"] || []).push(b);
   const done = t.baleni.filter(b => b.zabaleno).length;
-  $("#view").innerHTML = `<div class="pad"><p class="muted">Zabaleno ${done} z ${t.baleni.length}. </p>${canEdit() ? `<div class="fbtn top"><button class="btn pri" id="bAdd">＋ Položka</button></div>` : ""}
+  $("#view").innerHTML = `<div class="pad"><p class="muted">Zabaleno ${done} z ${t.baleni.length}. </p>${canEdit() ? `<div class="fbtn top"><button class="btn pri" id="bAdd">＋ Položka</button><button class="btn" id="bTpl">Doplnit ze šablony</button></div>` : ""}
     ${Object.entries(by).map(([k, arr]) => `<h2>${esc(k)}</h2><ul class="pack">${arr.map(b => `<li class="${b.zabaleno ? "done" : ""}"><button class="cb" data-chk="${esc(b.id)}" aria-pressed="${!!b.zabaleno}" aria-label="Zabaleno">${b.zabaleno ? "☑" : "☐"}</button><span class="bt" data-pack="${esc(b.id)}">${who(b)}${esc(b.polozka)}${b.pocet > 1 ? ` ×${b.pocet}` : ""}</span> <span class="who">${esc(b.kdo === "vsichni" ? "všichni" : b.kdo || "")}</span></li>`).join("")}</ul>`).join("") || `<p class="empty">Seznam je prázdný – požádej Claude o návrh podle šablony.</p>`}</div>`;
   if(!canEdit()) return; $("#bAdd").onclick = () => editPack(null);
+  $("#bTpl").onclick = async () => {
+    try{ const l = Trip.packingFromTemplate(t, await (await fetch("baleni_sablona.json")).json()); if(!l.length) return toast("Ze šablony už tu všechno je.");
+      if(await ask("Doplnit ze šablony?", `Podle aktivit cesty (${(t.meta.aktivity || []).join(", ") || "žádné"}) chybí ${l.length} položek: ${l.slice(0, 8).map(b => b.polozka).join(", ")}${l.length > 8 ? "…" : ""}`, [["ano", "Přidat"], ["ne", "Zrušit"]]) === "ano") edit({op: "bulk", col: "baleni", zaznamy: l.map(({id, ...set}) => ({id: Trip.newId("b"), set})), popis: `balení: doplněno ${l.length} položek ze šablony`});
+    }catch(e){ toast("Šablonu nejde načíst."); }
+  };
   document.querySelectorAll("[data-pack]").forEach(b => b.onclick = () => editPack(b.dataset.pack));
   document.querySelectorAll("[data-chk]").forEach(b => b.onclick = () => { const x = t.baleni.find(y => y.id === b.dataset.chk); edit({op: "set", col: "baleni", id: x.id, set: {zabaleno: !x.zabaleno}, popis: `${x.zabaleno ? "vybaleno" : "zabaleno"}: ${x.polozka}`}); });
 }
@@ -301,12 +309,14 @@ function renderInfo(){
   if(S.shown !== lk){ S.shown = lk; S.lastSeen = last; localStorage.setItem(lk, new Date().toISOString()); } const lastX = S.lastSeen;
   $("#view").innerHTML = `<div class="pad"><div class="card"><div class="tn">${esc(m.nazev)}</div><div>${esc(Trip.fmtRange(m.od, m.do))} · ${esc(m.stav)}</div>
       <div>👥 ${m.osoby.map(o => { const a = Trip.age(o, m.od); return esc(o.jmeno) + (a != null ? ` <span class="muted">(${a} let)</span>` : ""); }).join(", ")}</div>${m.popis ? `<p>${esc(m.popis)}</p>` : ""}
-      ${m.aktivity && m.aktivity.length ? `<div class="muted small">Aktivity: ${m.aktivity.map(esc).join(", ")}</div>` : ""}${canEdit() ? `<div class="fbtn"><button class="btn sm" id="iC">Jména cestovatelů</button><button class="btn sm" id="iPo">Poznámky</button></div>` : ""}</div>
+      ${m.aktivity && m.aktivity.length ? `<div class="muted small">Aktivity: ${m.aktivity.map(esc).join(", ")}</div>` : ""}<div class="fbtn"><button class="btn pri" id="iPdf">📄 PDF a sdílení</button></div>${canEdit() ? `<div class="fbtn"><button class="btn sm" id="iM">Upravit cestu</button><button class="btn sm" id="iC">Jména cestovatelů</button><button class="btn sm" id="iPo">Poznámky</button></div>` : ""}</div>
     ${t.k_overeni.length ? `<h2>K ověření</h2><ul class="chk">${t.k_overeni.map((x, i) => `<li>${canEdit() ? `<button class="cb" data-ov="${i}" aria-label="Ověřeno">☐</button>` : "⚠️"} ${esc(x)}</li>`).join("")}</ul>` : ""}
     ${t.poznamky ? `<h2>Poznámky</h2><div class="card pre">${esc(t.poznamky)}</div>` : ""}
-    <h2>Změny</h2>${t.zmeny.length ? `<ul class="log">${[...t.zmeny].reverse().slice(0, 60).map(z => `<li class="${z.cas > lastX && z.kdo !== me() ? "new" : ""}">${who({pridal: z.kdo})}<span>${esc(z.popis)}</span><small class="muted">${esc(fmtTime(z.cas))}</small></li>`).join("")}</ul>` : `<p class="muted">Zatím žádné úpravy z aplikace.</p>`}
+    <h2>Změny</h2>${t.zmeny.length ? `<ul class="log">${[...t.zmeny].reverse().slice(0, 60).map(z => `<li class="${z.cas > lastX && z.kdo !== me() ? "new" : ""}">${who({pridal: z.kdo}) || `<span class="kdo">${esc(z.kdo || "?")}</span>`}<span>${esc(z.popis)}</span><small class="muted">${esc(fmtTime(z.cas))}</small></li>`).join("")}</ul>` : `<p class="muted">Zatím žádné úpravy z aplikace.</p>`}
     <p class="foot">Upraveno ${esc(fmtTime(m.upraveno) || "?")} · ${esc(m.upravil || "")}</p></div>`;
+  $("#iPdf").onclick = Tisk.open;
   if(!canEdit()) return;
+  $("#iM").onclick = async () => { const f = await form("Upravit cestu", [{k: "nazev", label: "Název", req: true}, {k: "popis", label: "Popis", type: "area"}, {k: "stav", label: "Stav", type: "sel", opts: [["planovana", "plánovaná"], ["probiha", "probíhá"], ["archiv", "archiv"], ["zrusena", "zrušená"]]}], m); if(f && has(f.set)) edit({op: "meta", set: f.set, popis: `upravena cesta${f.set.stav ? " – stav " + f.set.stav : ""}`}); };
   document.querySelectorAll("[data-ov]").forEach(b => b.onclick = async () => { const x = t.k_overeni[+b.dataset.ov]; if((await ask("Ověřeno?", x, [["ano", "Ano, odebrat ze seznamu"], ["ne", "Zrušit"]])) === "ano") edit({op: "check", text: x, popis: `ověřeno: ${x.slice(0, 90)}`}); });
   $("#iPo").onclick = async () => { const f = await form("Poznámky", [{k: "poznamky", label: "Text", type: "area"}], {poznamky: t.poznamky}); if(f && has(f.set)) edit({op: "root", set: f.set, popis: "upraveny poznámky"}); };
   $("#iC").onclick = async () => { const l = m.cestovatele, f = await form("Jména cestovatelů", l.map((n, i) => ({k: "c" + i, label: n, req: true, hint: i ? "" : "změní se i v balení a výdajích"})), Object.fromEntries(l.map((n, i) => ["c" + i, n]))); if(!f) return;
@@ -355,5 +365,11 @@ initDrag();
 document.addEventListener("visibilitychange", () => { if(document.hidden){ if(pendingCount()) flushAll(); } else if(S.store.kind === "drive") sync(true); });
 setInterval(() => { if(!document.hidden && S.store.kind === "drive" && S.store.hasToken()) sync(true); }, 120000);
 window.addEventListener("online", () => { if(pendingCount()) planFlush(500); });
-if("serviceWorker" in navigator) navigator.serviceWorker.register("sw.js").catch(() => {});
+/* Nová verze aplikace: nabídne se lištou, načte se až po klepnutí (čekající změny jsou uložené v telefonu, neztratí se). */
+if("serviceWorker" in navigator) navigator.serviceWorker.register("sw.js").then(reg => {
+  const offer = w => { if(!w || !navigator.serviceWorker.controller || $("#upd")) return; const d = document.createElement("div"); d.id = "upd"; d.innerHTML = `Je tu nová verze. <button class="btn">Načíst</button>`; document.body.append(d);
+    d.querySelector("button").onclick = () => { navigator.serviceWorker.addEventListener("controllerchange", () => location.reload(), {once: true}); w.postMessage("skipWaiting"); }; };
+  offer(reg.waiting); reg.addEventListener("updatefound", () => { const w = reg.installing; if(w) w.addEventListener("statechange", () => { if(w.state === "installed") offer(w); }); });
+  document.addEventListener("visibilitychange", () => { if(!document.hidden) reg.update().catch(() => {}); });
+}).catch(() => {});
 (async () => { await loadCached(); route(); await sync(); })();

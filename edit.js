@@ -282,17 +282,33 @@ function thumb(p, cls = ""){
   return ico + "</span>";
 }
 const blobUrls = {};
+/** Vlastní fotka podle odkazu: id místa, nebo „den|soubor“ u fotky dne. */
+function fotoOf(id){ if(!S.trip) return null; if(!id.includes("|")) return (S.trip.byId[id] || {}).foto || null; const [den, s] = id.split("|"), d = S.trip.dny.find(x => x.datum === den); return d && (d.fotky || []).find(f => f.soubor === s) || null; }
 /** Dotáhne vlastní fotky z telefonu (cache) nebo z Disku a odstraní nenačtené obrázky (zůstane ikona). */
 function loadThumbs(root = document){
-  root.querySelectorAll(".th img").forEach(async im => {
+  root.querySelectorAll(".th img, img[data-foto]").forEach(async im => {
     im.onerror = () => { if(im.crossOrigin){ const u = im.src; im.removeAttribute("crossorigin"); im.src = ""; im.src = u; } else im.remove(); };   /* server bez CORS: zobrazit aspoň bez offline kopie */
     const id = im.dataset.foto; if(!id || im.src) return;
-    const p = S.trip && S.trip.byId[id], rec = S.rec; if(!p || !p.foto) return; const k = rec.key + "|" + p.foto.soubor;
+    const rec = S.rec, f = fotoOf(id); if(!f) return; const k = rec.key + "|" + f.soubor;
     try{
-      if(!blobUrls[k]){ let b = await Cache.getPhoto(k).catch(() => null); if(!b){ b = await S.store.photo(rec, p.foto); await Cache.putPhoto(k, b).catch(() => {}); } blobUrls[k] = URL.createObjectURL(b); }
-      im.src = blobUrls[k];
+      if(!blobUrls[k]){ let b = await Cache.getPhoto(k).catch(() => null); if(!b){ b = await S.store.photo(rec, f); await Cache.putPhoto(k, b).catch(() => {}); } blobUrls[k] = URL.createObjectURL(b); }
+      im.src = blobUrls[k]; im.removeAttribute("data-wait");
     }catch(e){ im.remove(); }
   });
+}
+/** Fotky z cesty ke dni: zmenší, nahraje do foto/ na Disku a připojí ke dni. */
+async function addDayPhotos(den, files){
+  if(!files.length) return; if(S.store.kind !== "drive" || !S.store.hasToken()) return toast("Fotky se ukládají na Disk – nejdřív se přihlas (⟳).", 4000);
+  if(!me() && !await askWho()) return; const rec = S.rec, ops = [];
+  for(let i = 0; i < files.length; i++) try{
+    toast(`Nahrávám fotku ${i + 1} z ${files.length}…`, 60000); const b = await resizeImage(files[i], 1600), soubor = `${den}_${Date.now().toString(36)}${i}.jpg`, f = await S.store.uploadPhoto(rec, soubor, b);
+    await Cache.putPhoto(rec.key + "|" + soubor, b).catch(() => {}); ops.push({op: "foto", den, foto: {drive: f.id, soubor}, popis: `fotka: ${dayName(den)}`});
+  }catch(e){ toast("Fotku nejde nahrát: " + e.message, 5000); }
+  if(ops.length && S.rec === rec){ await edit(ops); toast(`Přidáno fotek: ${ops.length}`); }
+}
+function openPhoto(den, soubor){
+  openSheet(`<img class="full" data-foto="${esc(den + "|" + soubor)}" alt="Fotka, ${esc(dayName(den))}"><div class="fbtn"><button class="btn pri" id="gX">Zavřít</button>${canEdit() ? `<button class="btn bad" id="gD">Odebrat</button>` : ""}</div>`); loadThumbs($("#sheet"));
+  $("#gX").onclick = closeSheet; if($("#gD")) $("#gD").onclick = async () => { if(await confirmDel("Fotka zmizí z cesty", "soubor na Disku zůstane.")) edit({op: "delFoto", den, soubor, popis: `odebrána fotka: ${dayName(den)}`}); };
 }
 async function resizeImage(blob, max, quality = 0.82){
   const bmp = await createImageBitmap(blob, {imageOrientation: "from-image"}), sc = Math.min(1, max / Math.max(bmp.width, bmp.height));
