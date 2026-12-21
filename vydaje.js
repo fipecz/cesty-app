@@ -103,7 +103,7 @@ function renderExp(){
   const cizi = [...new Set([...t.vydaje, ...t.rozpocet].map(v => v.mena).filter(c => c && c !== M))], kz = t.meta.kurzy || {};
   const kurzy = cizi.length ? `<div class="card"><b>Kurzy</b> <span class="muted small">zadáváš ručně, jen pro přepočet v tabulce</span><div class="chips">${cizi.map(c => `<button data-kurz="${esc(c)}">${kz[c] ? `1 ${esc(M)} = ${Trip.money(kz[c])} ${esc(c)}` : `⚠️ doplnit kurz ${esc(c)}`}</button>`).join("")}</div></div>` : "";
   const curs = Object.keys(e.sum), bal = curs.map(c => `<table class="bal"><tr><th>${esc(c)}</th><th>zaplatil</th><th>podíl</th><th>saldo</th></tr>${lidi.map(p => { const pa = e.paid[p + "|" + c] || 0, ow = e.owe[p + "|" + c] || 0, s = pa - ow;
-    return `<tr><td>${esc(p)}</td><td>${Trip.money(pa)}</td><td>${Trip.money(ow)}</td><td class="${s >= 0 ? "pos" : "neg"}">${s >= 0 ? "+" : ""}${Trip.money(s)}</td></tr>`; }).join("")}${e.paid["?|" + c] ? `<tr><td>neuvedeno</td><td>${Trip.money(e.paid["?|" + c])}</td><td></td><td></td></tr>` : ""}</table>`).join("");
+    return `<tr><td>${osoba(p)}</td><td>${Trip.money(pa)}</td><td>${Trip.money(ow)}</td><td class="${s >= 0 ? "pos" : "neg"}">${s >= 0 ? "+" : ""}${Trip.money(s)}</td></tr>`; }).join("")}${e.paid["?|" + c] ? `<tr><td>neuvedeno</td><td>${Trip.money(e.paid["?|" + c])}</td><td></td><td></td></tr>` : ""}</table>`).join("");
   $("#view").innerHTML = `<div class="pad">${ed ? `<div class="fbtn top"><button class="btn pri" id="vAdd">＋ Výdaj</button><label class="btn">📷 Screenshot<input type="file" id="vShot" accept="image/*" multiple hidden></label><label class="btn">📄 CSV<input type="file" id="vCsv" accept=".csv,.txt,text/csv,text/plain" hidden></label></div>` : ""}
     ${tab}${ed ? `<button class="btn sm" id="vRow">＋ Vlastní řádek</button>` : ""}${kurzy}
     <h2>Položky <small>${t.vydaje.length}</small></h2>${[...t.vydaje].sort((a, b) => String(b.datum || "").localeCompare(String(a.datum || ""))).map(expRow).join("") || `<p class="empty">Zatím žádné výdaje.</p>`}
@@ -115,7 +115,7 @@ function renderExp(){
   document.querySelectorAll("[data-kurz]").forEach(k => k.onclick = () => ed && editKurz(k.dataset.kurz));
   bindExp();
 }
-const expRow = v => `<div class="card row" data-exp="${esc(v.id)}"><div>${who(v)}${esc(v.popis || "bez popisu")}<div class="muted small">${esc(Trip.fmtD(v.datum) || "bez data")} · ${esc((Trip.budget(S.trip).byId[Trip.rowOf(v)] || {}).nazev || "")} · ${esc(v.zaplatil || "neuvedeno kdo")}${v.za_koho && v.za_koho.length ? " → " + v.za_koho.map(esc).join(", ") : ""}</div></div><b>${Trip.money(+v.castka || 0, v.mena || S.trip.meta.mena)}</b></div>`;
+const expRow = v => `<div class="card row" data-exp="${esc(v.id)}"><div>${who(v)}${esc(v.popis || "bez popisu")}<div class="muted small">${esc(Trip.fmtD(v.datum) || "bez data")} · ${esc((Trip.budget(S.trip).byId[Trip.rowOf(v)] || {}).nazev || "")} · ${v.zaplatil ? osoba(v.zaplatil) : "neuvedeno kdo"}${v.za_koho && v.za_koho.length ? " → " + v.za_koho.map(esc).join(", ") : ""}</div></div><b>${Trip.money(+v.castka || 0, v.mena || S.trip.meta.mena)}</b></div>`;
 function bindExp(){ document.querySelectorAll("[data-exp]").forEach(x => x.onclick = () => canEdit() && editExp(x.dataset.exp)); }
 const rowOpts = () => Trip.budget(S.trip).rows.map(r => [r.id, Trip.SKUPINY[r.skupina].split(" ")[0] + " " + r.nazev]);
 const katOf = id => (Trip.budget(S.trip).byId[id] || {kat: "jine"}).kat;

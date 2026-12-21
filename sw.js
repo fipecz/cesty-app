@@ -1,7 +1,7 @@
 /* sw.js – service worker aplikace Cesty: aplikace funguje i bez připojení.
  * Ukládá soubory aplikace, knihovnu Leaflet a prohlížené mapové dlaždice (max. TILE_MAX). Data cest jsou v IndexedDB (store.js).
  * Při změně kteréhokoli souboru aplikace zvyš VERSION. */
-const VERSION = "cesty-2026-12-21-b";
+const VERSION = "cesty-2026-12-21-c";
 const TILES = "cesty-tiles", TILE_MAX = 3000, FOTO = "cesty-foto", FOTO_MAX = 400, OCR = "cesty-ocr-1";   // OCR: čtečka screenshotů (asi 6 MB), uloží se až při prvním použití
 const SHELL = ["./", "index.html", "app.css", "app.js", "trip.js", "store.js", "edit.js", "vydaje.js", "tisk.js", "config.js", "manifest.webmanifest", "baleni_sablona.json",
   "icons/icon-192.png", "icons/icon-512.png", "icons/maskable-512.png",
@@ -10,7 +10,8 @@ const DEV = /^(localhost|127\.0\.0\.1|\[::1\])$/.test(self.location.hostname);
 const shellPaths = new Set(SHELL.map(p => new URL(p, self.registration.scope).pathname));
 
 self.addEventListener("install", e => e.waitUntil(caches.open(VERSION).then(async c => {
-  await c.addAll(SHELL);
+  await c.addAll(SHELL.map(u => new Request(u, {cache: "reload"})));   // vždy čerstvé soubory, ne z mezipaměti prohlížeče
+  await self.skipWaiting();                                             // nová verze se zapne hned, nečeká na úplné zavření aplikace
 })));
 self.addEventListener("activate", e => e.waitUntil((async () => {
   for(const k of await caches.keys()) if(k.startsWith("cesty-") && k !== VERSION && k !== TILES && k !== FOTO && k !== OCR) await caches.delete(k);   // jen staré verze aplikace

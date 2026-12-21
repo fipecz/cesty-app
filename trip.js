@@ -184,6 +184,9 @@ const Trip = (() => {
   /** Dvojice položka → následující položka; po přesunu se u změněných dvojic označí údaj o přejezdu k ověření. */
   const pairs = t => { const m = {}; for(const d of t.dny) (d.polozky || []).forEach((x, i, a) => { m[x.id] = a[i + 1] ? a[i + 1].id : ""; }); return m; };
 
+  /** Dny s programem, fotkami nebo noclehem, které by nový termín odřízl. */
+  const daysOutside = (t, od, doo) => t.dny.filter(d => (d.datum < od || d.datum > doo) && ((d.polozky || []).length || (d.fotky || []).length || d.ubytovani));
+
   const OPS = {
     /** Přidání nebo úprava záznamu v kolekci (mista, ubytovani, doprava, baleni, vydaje, rozpocet). */
     set(t, o){
@@ -229,6 +232,13 @@ const Trip = (() => {
     bulk(t, o){ const c = t[o.col] = t[o.col] || []; for(const x of o.zaznamy) if(!c.some(y => y.id === x.id)){ const n = {id: x.id, pridal: o.kdo, zmeneno: o.cas}; put(n, x.set); c.push(n); } },
     root(t, o){ put(t, o.set); },
     meta(t, o){ put(t.meta, o.set); },
+    /** Změna termínu: doplní chybějící dny, prázdné dny mimo termín odebere. Den s obsahem mimo termín = změna se neprovede. */
+    termin(t, o){
+      if(!(o.od <= o.do) || days(o.od, o.do) > 90 || daysOutside(t, o.od, o.do).length) return false;
+      const by = Object.fromEntries(t.dny.map(d => [d.datum, d])), out = [], x = parseD(o.od);
+      for(let i = days(o.od, o.do); i > 0; i--){ const s = `${x.getFullYear()}-${String(x.getMonth() + 1).padStart(2, "0")}-${String(x.getDate()).padStart(2, "0")}`; out.push(by[s] || {datum: s, nazev: "", polozky: []}); x.setDate(x.getDate() + 1); }
+      t.dny = out; t.meta.od = o.od; t.meta.do = o.do;
+    },
     kurz(t, o){ const k = {...(t.meta.kurzy || {})}; put(k, {[o.mena]: o.kurz}); t.meta.kurzy = k; },
     check(t, o){ const i = (t.k_overeni || []).indexOf(o.text); if(i < 0) return false; t.k_overeni.splice(i, 1); },
     /** Přejmenuje cestovatele všude (balení, výdaje). */
@@ -291,5 +301,5 @@ const Trip = (() => {
   const money = (n, cur) => (Math.round(n * 100) / 100).toLocaleString("cs-CZ", {minimumFractionDigits: Number.isInteger(Math.round(n * 100) / 100) ? 0 : 2, maximumFractionDigits: 2}) + (cur ? " " + cur : "");
 
   return {TYPY, BL, ZPUSOB, DOPRAVA, DAY_CLR, SKUPINY, RADKY, today, fmtD, fmtRange, days, normalize, phase, hasPos, links, dayPoints, focusPoints, dayMode, expenses, packingFromTemplate, money, age,
-    applyOps, findItem, placesByDay, fixedTransport, parsePos, newId, budget, rowOf};
+    applyOps, findItem, placesByDay, fixedTransport, parsePos, newId, budget, rowOf, daysOutside};
 })();

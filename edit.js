@@ -11,6 +11,8 @@ const LIDE = (window.CESTY_CONFIG || {}).OSOBY || ["M", "A", "P"];
 const me = () => localStorage.getItem("cesty_kdo") || "";
 /** Prefix autora poslední změny (nebo přidání) u bodu, místa, výdaje… */
 function who(o){ const k = o && (o.zmenil || o.pridal); return k && k !== "Claude" ? `<span class="kdo k${esc(String(k).slice(0, 1))}" title="${esc((o.zmenil ? "změnil(a) " : "přidal(a) ") + k + (o.zmeneno ? " " + fmtTime(o.zmeneno) : ""))}">${esc(k)}</span>` : ""; }
+/** Jméno cestovatele s barevným písmenem (M, A, P); ostatní jména beze změny. */
+function osoba(n){ const k = String(n || "").slice(0, 1).toUpperCase(); return (LIDE.includes(k) ? `<span class="kdo k${esc(k)}">${esc(k)}</span>` : "") + esc(n); }
 function fmtTime(iso){ const d = new Date(iso); return isNaN(d) ? "" : `${d.getDate()}. ${d.getMonth() + 1}. ${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`; }
 async function askWho(){
   const k = await ask("Kdo upravuje v tomto telefonu?", "Písmeno se zobrazí u každé tvé změny. Později ho změníš v ⚙ Nastavení.", LIDE.map(x => [x, x]));
