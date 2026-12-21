@@ -25,7 +25,18 @@ const Trip = (() => {
   const ZPUSOB = {pesky: "🚶", auto: "🚗", mhd: "🚇", vlak: "🚆", kolo: "🚲", lod: "⛴️", let: "✈️", taxi: "🚕"};
   const DOPRAVA = {let: "✈️", vlak: "🚆", bus: "🚌", auto: "🚗", lod: "⛴️", pujcovna: "🔑", jine: "🧭"};
   const DNY = ["ne", "po", "út", "st", "čt", "pá", "so"];
-  const DAY_CLR = ["#0f6e6a", "#d9534f", "#1f6fb2", "#e08e0b", "#7b5ea7", "#2e8b57", "#c2185b", "#5b6b7a"];
+  /* Barvy dnů – záměrně bez šedé: šedá na mapě znamená „nevybraný den“. */
+  const DAY_CLR = ["#0f6e6a", "#d9534f", "#1f6fb2", "#e08e0b", "#7b5ea7", "#3a9d4e", "#c2185b", "#8d5524", "#00a0d0", "#7a8f00", "#3949ab", "#b23c17"];
+  /* Rozpočet: předpřipravené řádky (plán × skutečnost). „kat“ = hodnota vydaje[].kategorie, vazba výdaje na řádek je vydaje[].radek. */
+  const SKUPINY = {cesta: "🚗 Cesta", ubytko: "🛏️ Ubytko", ostatni: "🎟️ Ostatní"};
+  const RADKY = [
+    ["letenky", "cesta", "Letenky", "doprava"], ["auto", "cesta", "Auto / půjčovna", "doprava"], ["benzin", "cesta", "Benzin", "doprava"],
+    ["pojisteni", "cesta", "Pojištění", "doprava"], ["parkovani", "cesta", "Parkování, mýto", "doprava"], ["mhd", "cesta", "Vlak, bus, MHD, taxi", "doprava"], ["cesta-jine", "cesta", "Cesta – jiné", "doprava"],
+    ["ubytovani", "ubytko", "Ubytování", "ubytovani"], ["ubytko-poplatky", "ubytko", "Poplatky, úklid, kauce", "ubytovani"],
+    ["vstupy", "ostatni", "Vstupy", "vstupne"], ["jidlo", "ostatni", "Jídlo", "jidlo"], ["nakupy", "ostatni", "Nákupy", "nakupy"], ["zazitky", "ostatni", "Zážitky", "vstupne"], ["ostatni-jine", "ostatni", "Ostatní – jiné", "jine"],
+  ].map(([id, skupina, nazev, kat]) => ({id, skupina, nazev, kat}));
+  /** Starší výdaje bez pole radek → řádek podle kategorie. */
+  const KAT_RADEK = {doprava: "cesta-jine", ubytovani: "ubytovani", jidlo: "jidlo", vstupne: "vstupy", nakupy: "nakupy", jine: "ostatni-jine"};
 
   /** Dnešní datum RRRR-MM-DD v místním čase. */
   const today = () => { const d = new Date(); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`; };
@@ -38,7 +49,7 @@ const Trip = (() => {
   /** Doplní chybějící pole a indexy, ať se s cestou dobře pracuje. Vstupní objekt nemění. */
   function normalize(raw){
     const t = JSON.parse(JSON.stringify(raw));
-    t.meta = t.meta || {}; for(const k of ["mista", "dny", "ubytovani", "doprava", "baleni", "vydaje", "k_overeni"]) t[k] = Array.isArray(t[k]) ? t[k] : [];
+    t.meta = t.meta || {}; for(const k of ["mista", "dny", "ubytovani", "doprava", "baleni", "vydaje", "k_overeni", "zmeny", "rozpocet"]) t[k] = Array.isArray(t[k]) ? t[k] : [];
     t.meta.osoby = (t.meta.cestovatele || []).map(c => typeof c === "string" ? {jmeno: c} : c);
     t.meta.cestovatele = t.meta.osoby.map(o => o.jmeno);
     t.byId = Object.fromEntries(t.mista.map(p => [p.id, p]));
@@ -118,6 +129,29 @@ const Trip = (() => {
     return {sum, paid, owe};
   }
 
+  /** Částka v hlavní měně cesty; null = chybí kurz. meta.kurzy = {"CZK": 25.1} znamená 1 <hlavní měna> = 25,1 CZK. */
+  function toMain(t, castka, mena){
+    if(!mena || mena === t.meta.mena) return +castka || 0;
+    const k = +((t.meta.kurzy || {})[mena]); return k > 0 ? (+castka || 0) / k : null;
+  }
+  /** Rozpočet plán × skutečnost po řádcích a skupinách. Částky bez kurzu se NEpřičítají, vrací se zvlášť v bezKurzu {mena: částka}. */
+  function budget(t){
+    const plan = Object.fromEntries(t.rozpocet.map(r => [r.id, r]));
+    const rows = [...RADKY.map(r => ({...r})), ...t.rozpocet.filter(r => !RADKY.some(x => x.id === r.id)).map(r => ({id: r.id, skupina: SKUPINY[r.skupina] ? r.skupina : "ostatni", nazev: r.nazev || r.id, kat: "jine", vlastni: true}))];
+    const byId = Object.fromEntries(rows.map(r => [r.id, r])), miss = (o, c, x) => { o[c] = (o[c] || 0) + x; };
+    for(const r of rows){
+      Object.assign(r, {plan: 0, skut: 0, pocet: 0, maPlan: false, planBez: {}, skutBez: {}});
+      const p = plan[r.id]; if(p && typeof p.plan === "number"){ r.maPlan = true; const v = toMain(t, p.plan, p.mena); if(v === null) miss(r.planBez, p.mena, p.plan); else r.plan = v; }
+    }
+    for(const v of t.vydaje){
+      const r = byId[v.radek] || byId[KAT_RADEK[v.kategorie]] || byId["ostatni-jine"], x = toMain(t, v.castka, v.mena); r.pocet++;
+      if(x === null) miss(r.skutBez, v.mena, +v.castka || 0); else r.skut += x;
+    }
+    const sum = list => { const o = {plan: 0, skut: 0, planBez: {}, skutBez: {}}; for(const r of list){ o.plan += r.plan; o.skut += r.skut; for(const k of ["planBez", "skutBez"]) for(const [c, x] of Object.entries(r[k])) miss(o[k], c, x); } return o; };
+    return {rows, byId, skupiny: Object.keys(SKUPINY).map(k => { const l = rows.filter(r => r.skupina === k); return {id: k, nazev: SKUPINY[k], rows: l, ...sum(l)}; }), celkem: sum(rows)};
+  }
+  const rowOf = v => v.radek || KAT_RADEK[v.kategorie] || "ostatni-jine";
+
   /** Návrh seznamu na balení ze šablony podle aktivit a cestovatelů (položky, které v seznamu ještě nejsou). */
   function packingFromTemplate(t, tpl){
     const keys = ["vzdy", ...(t.meta.aktivity || [])], have = new Set(t.baleni.map(b => (b.polozka + "|" + (b.kdo || "")).toLowerCase())), out = [];
@@ -139,7 +173,120 @@ const Trip = (() => {
     let a = d.getFullYear() - y; if(m && d.getMonth() + 1 < m) a--; return a;
   }
 
-  const money =(n, cur) => (Math.round(n * 100) / 100).toLocaleString("cs-CZ", {maximumFractionDigits: 2}) + (cur ? " " + cur : "");
+  /* ===================== změny (operace) =====================
+   * Každá úprava v aplikaci je malá operace {uid, kdo, cas, popis, op, …}. Čeká ve frontě v telefonu a při ukládání se nanese
+   * na verzi, která je právě na Disku – úpravy tří lidí se tak slučují po polích, nepřepisuje se celý soubor.
+   * Provedené operace jsou v historii zmeny[]; podle uid se stejná operace nikdy neprovede dvakrát. */
+  const MAX_ZMEN = 300;
+  const findItem = (t, id) => { for(const d of t.dny) { const i = (d.polozky || []).findIndex(x => x.id === id); if(i >= 0) return {d, i, it: d.polozky[i]}; } return null; };
+  const put = (o, set) => { for(const [k, v] of Object.entries(set || {})) if(v === null || v === undefined || v === "") delete o[k]; else o[k] = v; };
+  const insert = (arr, x, before) => { const i = before ? arr.findIndex(y => y.id === before) : -1; if(i < 0) arr.push(x); else arr.splice(i, 0, x); };
+  /** Dvojice položka → následující položka; po přesunu se u změněných dvojic označí údaj o přejezdu k ověření. */
+  const pairs = t => { const m = {}; for(const d of t.dny) (d.polozky || []).forEach((x, i, a) => { m[x.id] = a[i + 1] ? a[i + 1].id : ""; }); return m; };
 
-  return {TYPY, BL, ZPUSOB, DOPRAVA, DAY_CLR, today, fmtD, fmtRange, days, normalize, phase, hasPos, links, dayPoints, focusPoints,dayMode, expenses, packingFromTemplate, money, age};
+  const OPS = {
+    /** Přidání nebo úprava záznamu v kolekci (mista, ubytovani, doprava, baleni, vydaje, rozpocet). */
+    set(t, o){
+      const c = t[o.col] = t[o.col] || []; let x = c.find(y => y.id === o.id);
+      if(!x){ if(!o.novy) return false; x = {id: o.id, pridal: o.kdo}; c.push(x); } else if(!o.tise) x.zmenil = o.kdo;
+      put(x, o.set); if(!o.tise) x.zmeneno = o.cas;
+    },
+    del(t, o){
+      const c = t[o.col] || [], i = c.findIndex(y => y.id === o.id); if(i < 0) return false;
+      if(o.col === "mista" && (t.dny.some(d => (d.polozky || []).some(x => x.misto === o.id)) || (t.ubytovani || []).some(u => u.misto === o.id))) return false;
+      c.splice(i, 1); if(o.col === "ubytovani") for(const d of t.dny) if(d.ubytovani === o.id) delete d.ubytovani;
+    },
+    item(t, o){
+      const f = findItem(t, o.id);
+      if(f){ put(f.it, o.set); if(!o.tise){ f.it.zmenil = o.kdo; f.it.zmeneno = o.cas; } return; }
+      const d = o.novy && t.dny.find(x => x.datum === o.den); if(!d) return false;
+      const it = {id: o.id, pridal: o.kdo, zmeneno: o.cas}; put(it, o.set); insert(d.polozky = d.polozky || [], it, o.pred);
+    },
+    /** Přesun bodu do dne o.den před položku o.pred (prázdné = na konec). */
+    move(t, o){
+      const f = findItem(t, o.id), d = t.dny.find(x => x.datum === o.den); if(!f || !d || o.pred === o.id) return false;
+      f.d.polozky.splice(f.i, 1); insert(d.polozky = d.polozky || [], f.it, o.pred); f.it.zmenil = o.kdo; f.it.zmeneno = o.cas;
+    },
+    /** Vyřadí bod z programu; místo v seznamu míst zůstává. */
+    delItem(t, o){ const f = findItem(t, o.id); if(!f) return false; f.d.polozky.splice(f.i, 1); },
+    day(t, o){ const d = t.dny.find(x => x.datum === o.den); if(!d) return false; put(d, o.set); d.zmenil = o.kdo; d.zmeneno = o.cas; },
+    /** Přesun celého dne: program se přesune na jiné datum a dny mezi nimi se posunou.
+     *  Datum a ubytování (noc) zůstávají na svém místě, protože jsou vázané na rezervace. */
+    moveDay(t, o){
+      const a = t.dny.findIndex(d => d.datum === o.z), b = t.dny.findIndex(d => d.datum === o.na); if(a < 0 || b < 0 || a === b) return false;
+      const prog = t.dny.map(({datum, ubytovani, ...p}) => p); const [x] = prog.splice(a, 1); x.zmenil = o.kdo; x.zmeneno = o.cas; prog.splice(b, 0, x);
+      t.dny = t.dny.map((d, i) => ({datum: d.datum, ...prog[i], ...(d.ubytovani ? {ubytovani: d.ubytovani} : {})}));
+    },
+    /** Seřadí program dne podle času; položka bez času zůstává za tou, za kterou byla. */
+    sortDay(t, o){
+      const d = t.dny.find(x => x.datum === o.den); if(!d) return false; let last = "";
+      d.polozky = (d.polozky || []).map((x, i) => ({x, i, c: last = x.cas || last})).sort((p, q) => p.c.localeCompare(q.c) || p.i - q.i).map(p => p.x);
+    },
+    /** Hromadné přidání (import výdajů) = jeden řádek v historii. */
+    bulk(t, o){ const c = t[o.col] = t[o.col] || []; for(const x of o.zaznamy) if(!c.some(y => y.id === x.id)){ const n = {id: x.id, pridal: o.kdo, zmeneno: o.cas}; put(n, x.set); c.push(n); } },
+    root(t, o){ put(t, o.set); },
+    meta(t, o){ put(t.meta, o.set); },
+    kurz(t, o){ const k = {...(t.meta.kurzy || {})}; put(k, {[o.mena]: o.kurz}); t.meta.kurzy = k; },
+    check(t, o){ const i = (t.k_overeni || []).indexOf(o.text); if(i < 0) return false; t.k_overeni.splice(i, 1); },
+    /** Přejmenuje cestovatele všude (balení, výdaje). */
+    rename(t, o){
+      const l = t.meta.cestovatele || [], i = l.findIndex(c => (typeof c === "string" ? c : c.jmeno) === o.z);
+      if(i < 0 || l.some(c => (typeof c === "string" ? c : c.jmeno) === o.na)) return false;
+      if(typeof l[i] === "string") l[i] = o.na; else l[i].jmeno = o.na;
+      for(const b of t.baleni || []) if(b.kdo === o.z) b.kdo = o.na;
+      for(const v of t.vydaje || []){ if(v.zaplatil === o.z) v.zaplatil = o.na; if(v.za_koho) v.za_koho = v.za_koho.map(p => p === o.z ? o.na : p); }
+    },
+  };
+  /** Nanese operace na text cesta.json. Vrací {text, done, failed}; text = null, když není co zapsat. Vstup nemění. */
+  function applyOps(text, ops){
+    const t = JSON.parse(text), done = [], failed = [];
+    if(!t || !t.meta || !Array.isArray(t.dny) || !Array.isArray(t.mista)) throw new Error("Soubor cesta.json má neočekávaný obsah – neukládám.");
+    t.zmeny = t.zmeny || []; const have = new Set(t.zmeny.map(z => z.id));
+    for(const o of ops){
+      if(have.has(o.uid)) continue;
+      const before = pairs(t);
+      if(!OPS[o.op] || OPS[o.op](t, o) === false){ failed.push(o); continue; }
+      const after = pairs(t);
+      if(o.op !== "moveDay") for(const d of t.dny) for(const x of d.polozky || []) if(x.doprava && x.id in before && before[x.id] !== after[x.id]) x.doprava.overit = true;
+      t.zmeny.push({id: o.uid, cas: o.cas, kdo: o.kdo, popis: o.popis}); done.push(o);
+    }
+    if(!done.length) return {text: null, done, failed, t};
+    t.zmeny = t.zmeny.slice(-MAX_ZMEN);
+    const l = done[done.length - 1]; t.meta.upraveno = l.cas; t.meta.upravil = l.kdo;
+    return {text: JSON.stringify(t, null, 2) + "\n", done, failed, t};
+  }
+
+  /** Místa po dnech: [{den, i, radky:[{it, p}]}] + místa mimo program. */
+  function placesByDay(t){
+    const used = new Set(), days = t.dny.map((den, i) => ({den, i, radky: den.polozky.filter(it => t.byId[it.misto]).map(it => { used.add(it.misto); return {it, p: t.byId[it.misto]}; })}));
+    return {days, rest: t.mista.filter(p => !used.has(p.id))};
+  }
+  /** Pevná doprava (let, vlak, bus, loď) ve dnech mezi dvěma daty včetně – varování při přesunu dne. */
+  function fixedTransport(t, a, b){
+    const [x, y] = a < b ? [a, b] : [b, a];
+    return t.doprava.filter(d => ["let", "vlak", "bus", "lod"].includes(d.typ) && d.odjezd && d.odjezd.slice(0, 10) >= x && d.odjezd.slice(0, 10) <= y);
+  }
+  /** Souřadnice z textu „49.1, 17.5“, „49.1N, 17.5E“ nebo z odkazu Google Maps / Mapy.com / Waze. */
+  function parsePos(s){
+    s = decodeURIComponent(String(s || "").trim().replace(/%(?![0-9a-f]{2})/gi, "%25")); if(!s) return null; let m, r = null;
+    const ok = (a, b) => Math.abs(a) <= 90 && Math.abs(b) <= 180 ? {lat: +(+a).toFixed(6), lon: +(+b).toFixed(6)} : null;
+    if(/^https?:/i.test(s)){
+      if(/mapy\.(cz|com)/i.test(s)){
+        const x = s.match(/[?&]x=(-?[\d.]+)/), y = s.match(/[?&]y=(-?[\d.]+)/), c = s.match(/[?&]center=(-?[\d.]+),(-?[\d.]+)/);
+        return x && y ? ok(y[1], x[1]) : c ? ok(c[2], c[1]) : null;
+      }
+      m = s.match(/!3d(-?[\d.]+)!4d(-?[\d.]+)/) || s.match(/[?&](?:q|query|ll|destination)=(-?[\d.]+),\s*(-?[\d.]+)/) || s.match(/@(-?[\d.]+),(-?[\d.]+)/);
+      return m ? ok(m[1], m[2]) : null;
+    }
+    m = s.match(/^(-?\d+(?:\.\d+)?)\s*°?\s*([NS])?\s*[,;\s]\s*(-?\d+(?:\.\d+)?)\s*°?\s*([EW])?$/i);
+    if(m) r = ok((/s/i.test(m[2] || "") ? -1 : 1) * m[1], (/w/i.test(m[4] || "") ? -1 : 1) * m[3]);
+    return r;
+  }
+  const slug = s => String(s || "").normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 28).replace(/-+$/, "") || "x";
+  const newId = pre => slug(pre) + "-" + Date.now().toString(36).slice(-5) + Math.random().toString(36).slice(2, 5).padEnd(3, "0");
+
+  const money = (n, cur) => (Math.round(n * 100) / 100).toLocaleString("cs-CZ", {minimumFractionDigits: Number.isInteger(Math.round(n * 100) / 100) ? 0 : 2, maximumFractionDigits: 2}) + (cur ? " " + cur : "");
+
+  return {TYPY, BL, ZPUSOB, DOPRAVA, DAY_CLR, SKUPINY, RADKY, today, fmtD, fmtRange, days, normalize, phase, hasPos, links, dayPoints, focusPoints, dayMode, expenses, packingFromTemplate, money, age,
+    applyOps, findItem, placesByDay, fixedTransport, parsePos, newId, budget, rowOf};
 })();

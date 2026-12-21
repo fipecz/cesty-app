@@ -2,19 +2,20 @@
  *
  *  Cache       – offline kopie v telefonu (IndexedDB): seznam cest a texty cesta.json.
  *  LocalStore  – čtení z lokálního serveru (vývoj na PC; kořen serveru = složka 23_Cesty).
- *  DriveStore  – Google Drive API v3: připraví se ve fázi 3 podle vzoru 26_13_Recepty/03_skripty/mobil/store.js
- *                (vyhledání souborů cesta.json, uložení se zálohou do kos/, kontrola souběhu md5Checksum).
+ *  DriveStore  – Google Drive API v3: vyhledání souborů cesta.json, uložení se zálohou do kos/, kontrola souběhu (md5Checksum), fotky.
  *
- *  Rozhraní úložiště: listTrips() → [{key, folder, name, md5}], readTrip(f) → text cesta.json.
- *  Na Disku se nikdy nic nemaže.
+ *  Rozhraní úložiště: listTrips() → [{key, folder, md5, canEdit}], readTrip(f) → text cesta.json, photo(rec, foto) → Blob;
+ *                     DriveStore navíc save(rec, build) a uploadPhoto(rec, name, blob).
+ *  Soubory na Disku se nikdy nemažou.
  */
 "use strict";
 
 const Cache = (() => {
   let dbp = null;
   const db = () => dbp || (dbp = new Promise((res, rej) => {
-    const rq = indexedDB.open("cesty", 1);
-    rq.onupgradeneeded = () => { const d = rq.result; d.createObjectStore("trips", {keyPath: "key"}); d.createObjectStore("kv"); };
+    const rq = indexedDB.open("cesty", 2);
+    rq.onupgradeneeded = () => { const d = rq.result, has = n => d.objectStoreNames.contains(n);   // v2: + fotky; stávající data zůstanou
+      if(!has("trips")) d.createObjectStore("trips", {keyPath: "key"}); if(!has("kv")) d.createObjectStore("kv"); if(!has("photos")) d.createObjectStore("photos"); };
     rq.onsuccess = () => res(rq.result); rq.onerror = () => rej(rq.error);
   }));
   async function run(store, mode, fn){
@@ -32,6 +33,8 @@ const Cache = (() => {
     forgetTrip: key => run("trips", "readwrite", st => st.delete(key)),
     get: k => run("kv", "readonly", st => st.get(k)),
     set: (k, v) => run("kv", "readwrite", st => st.put(v, k)),
+    getPhoto: k => run("photos", "readonly", st => st.get(k)),
+    putPhoto: (k, blob) => run("photos", "readwrite", st => st.put(blob, k)),
   };
 })();
 
@@ -48,7 +51,7 @@ class LocalStore {
     const out = [];
     for(const dir of this.dirs)
       for(const n of await this.listDir(dir))
-        if(n.endsWith("/") && !n.startsWith("_") && !n.startsWith(".")) out.push({key: dir + n, folder: n.replace(/\/$/, ""), path: dir + n + "cesta.json", md5: null});
+        if(n.endsWith("/") && !n.startsWith("_") && !n.startsWith(".")) out.push({key: dir + n, folder: n.replace(/\/$/, ""), path: dir + n + "cesta.json", md5: null, canEdit: true});
     return out;
   }
   async readTrip(f){
@@ -56,18 +59,25 @@ class LocalStore {
     if(!r.ok) throw new Error(`${f.folder}: cesta.json → ${r.status}`);
     return r.text();
   }
+  async photo(rec, foto){
+    const r = await fetch(this.base + (rec.key + "foto/" + foto.soubor).split("/").map(encodeURIComponent).join("/"));
+    if(!r.ok) throw new Error("foto → " + r.status);
+    return r.blob();
+  }
 }
 
 /* ===================== DriveStore (Google Disk) ===================== */
 class AuthError extends Error { constructor(m){ super(m || "Je potřeba se přihlásit ke Google Disku."); this.name = "AuthError"; } }
-const DRIVE = "https://www.googleapis.com/drive/v3";
+const DRIVE = "https://www.googleapis.com/drive/v3", UPLOAD = "https://www.googleapis.com/upload/drive/v3";
+const FOLDER = "application/vnd.google-apps.folder";
+const qs = s => String(s).replace(/\\/g, "\\\\").replace(/'/g, "\\'");
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 
 /** Cesty = soubory „cesta.json“, ke kterým má účet přístup (vlastní i sdílené). Spolucestující vidí jen cesty, které mu někdo nasdílel.
- *  Vynechává se ukázka ve složce 06_test. Přihlášení Google Identity Services, token jen v paměti. Zatím jen čtení. */
+ *  Vynechává se ukázka ve složce 06_test. Přihlášení Google Identity Services, token jen v paměti. */
 class DriveStore {
   constructor(cfg){
-    this.cfg = cfg; this.kind = "drive"; this.canWrite = false;
+    this.cfg = cfg; this.kind = "drive"; this.canWrite = true;
     this.token = null; this.exp = 0; this.tc = null; this.pending = null; this.folders = {};
     this.user = localStorage.getItem("cesty_user") || "";
   }
@@ -115,18 +125,19 @@ class DriveStore {
     this.token = null; this.exp = 0; this.user = ""; localStorage.removeItem("cesty_user");
   }
 
-  async api(path, {params = {}, as = "json"} = {}){
+  async api(path, {method = "GET", params = {}, body, headers = {}, base = DRIVE, as = "json"} = {}){
     if(!this.hasToken()) throw new AuthError();
-    const url = new URL(DRIVE + path);
+    const url = new URL(base + path);
     for(const [k, v] of Object.entries({supportsAllDrives: true, ...params})) if(v !== undefined && v !== null) url.searchParams.set(k, v);
+    const read = method === "GET";                       // zápis se po výpadku sám neopakuje (řeší fronta změn)
     for(let attempt = 0; ; attempt++){
       let r;
-      try{ r = await fetch(url, {headers: {Authorization: "Bearer " + this.token}}); }
-      catch(e){ if(attempt < 2){ await sleep(800 * (attempt + 1)); continue; } throw new Error("Bez připojení k internetu."); }
+      try{ r = await fetch(url, {method, body, headers: {...headers, Authorization: "Bearer " + this.token}}); }
+      catch(e){ if(read && attempt < 2){ await sleep(800 * (attempt + 1)); continue; } throw new Error("Bez připojení k internetu."); }
       if(r.status === 401){ this.token = null; throw new AuthError("Přihlášení vypršelo – přihlas se znovu."); }
-      if((r.status === 429 || r.status >= 500) && attempt < 3){ await sleep(700 * 2 ** attempt); continue; }
+      if((r.status === 429 || (read && r.status >= 500)) && attempt < 3){ await sleep(700 * 2 ** attempt); continue; }
       if(!r.ok){ let msg = r.status + ""; try{ const j = await r.json(); msg += " – " + ((j.error && j.error.message) || ""); }catch(e){} throw new Error("Google Disk: " + msg); }
-      return as === "json" ? r.json() : r.text();
+      return as === "json" ? r.json() : as === "blob" ? r.blob() : r.text();
     }
   }
   async listAll(q, fields){
@@ -145,17 +156,56 @@ class DriveStore {
     catch(e){ if(e instanceof AuthError) throw e; return this.folders[id] = null; }
   }
   async listTrips(){
-    const files = await this.listAll("name='cesta.json' and trashed=false", "id,name,parents,md5Checksum,modifiedTime");
+    const files = await this.listAll("name='cesta.json' and trashed=false", "id,name,parents,md5Checksum,modifiedTime,capabilities(canEdit)");
     const out = [];
     for(const f of files){
       const dir = await this.folder(f.parents && f.parents[0]); if(!dir) continue;
       const up = await this.folder(dir.parent), up2 = up && await this.folder(up.parent);
       if(up2 && up2.name === "06_test") continue;                     // ukázka pro vývoj
-      out.push({key: f.id, folder: dir.name, id: f.id, md5: f.md5Checksum || f.modifiedTime});
+      out.push({key: f.id, folder: dir.name, id: f.id, dir: f.parents[0], md5: f.md5Checksum || f.modifiedTime, canEdit: !(f.capabilities && f.capabilities.canEdit === false)});
     }
     return out;
   }
-  readTrip(f){ return this.api("/files/" + f.id, {params: {alt: "media"}, as: "text"}); }
+  readTrip(f){ return this.api("/files/" + (f.id || f.key), {params: {alt: "media"}, as: "text"}); }
+
+  /* ---------- zápis ---------- */
+  async sub(dir, name){
+    const f = await this.listAll(`'${qs(dir)}' in parents and name='${qs(name)}' and mimeType='${FOLDER}' and trashed=false`, "id,name");
+    if(f[0]) return f[0].id;
+    return (await this.api("/files", {method: "POST", params: {fields: "id"}, headers: {"Content-Type": "application/json"}, body: JSON.stringify({name, mimeType: FOLDER, parents: [dir]})})).id;
+  }
+  async state(id){ const m = await this.api("/files/" + id, {params: {fields: "id,md5Checksum,modifiedTime,parents"}}); return {md5: m.md5Checksum || m.modifiedTime, dir: m.parents && m.parents[0]}; }
+  /** Záloha aktuální verze z Disku do kos/cesta_RRRRMMDD-HHMM.json (UTC, při shodě _a, _b…). */
+  async backup(id, dir){
+    const kos = await this.sub(dir, "kos"), base = "cesta_" + new Date().toISOString().slice(0, 16).replace(/[-:]/g, "").replace("T", "-");
+    const have = new Set((await this.listAll(`'${qs(kos)}' in parents and name contains '${qs(base)}' and trashed=false`, "name")).map(f => f.name));
+    let name = base + ".json"; for(let i = 0; have.has(name); i++) name = base + "_" + (i < 26 ? String.fromCharCode(97 + i) : i) + ".json";
+    await this.api(`/files/${id}/copy`, {method: "POST", params: {fields: "id"}, headers: {"Content-Type": "application/json"}, body: JSON.stringify({name, parents: [kos]})});
+    return name;
+  }
+  /** Uloží cestu. Vždy vychází z verze, která je PRÁVĚ na Disku: build(text) na ni nanese čekající změny a vrátí nový text.
+   *  Těsně před zápisem se znovu ověří, že soubor mezitím nikdo nezměnil; když ano, postup se zopakuje nad novou verzí.
+   *  needBackup(cizi) rozhodne o záloze (cizi = na Disku je verze, kterou tento telefon nezapsal). */
+  async save(rec, build, needBackup){
+    for(let i = 0; i < 5; i++){
+      const st = await this.state(rec.key), foreign = st.md5 !== rec.md5;
+      const text = foreign ? await this.readTrip(rec) : rec.text, next = build(text);
+      if(next === null) return {text, md5: st.md5, foreign};           // změny už na Disku jsou
+      const bak = needBackup(foreign) ? await this.backup(rec.key, st.dir || rec.dir) : null;
+      if((await this.state(rec.key)).md5 !== st.md5) continue;         // někdo byl rychlejší → znovu
+      const up = await this.api("/files/" + rec.key, {base: UPLOAD, method: "PATCH", params: {uploadType: "media", fields: "id,md5Checksum,modifiedTime"},
+        headers: {"Content-Type": "application/json; charset=utf-8"}, body: new Blob([next], {type: "application/json"})});
+      return {text: next, md5: up.md5Checksum || up.modifiedTime, foreign, bak};
+    }
+    throw new Error("Cestu teď ukládá někdo jiný – zkusím to znovu.");
+  }
+  async uploadPhoto(rec, name, blob){
+    const foto = await this.sub((await this.state(rec.key)).dir || rec.dir, "foto");
+    const b = "ce" + Math.random().toString(36).slice(2), meta = {name, parents: [foto], mimeType: "image/jpeg"};
+    const body = new Blob([`--${b}\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n${JSON.stringify(meta)}\r\n--${b}\r\nContent-Type: image/jpeg\r\n\r\n`, blob, `\r\n--${b}--`]);
+    return this.api("/files", {base: UPLOAD, method: "POST", params: {uploadType: "multipart", fields: "id,name"}, headers: {"Content-Type": "multipart/related; boundary=" + b}, body});
+  }
+  photo(rec, foto){ return this.api("/files/" + foto.drive, {params: {alt: "media"}, as: "blob"}); }
 }
 
 /** Kořen projektu vůči umístění aplikace (03_skripty/mobil/ → ../../). */

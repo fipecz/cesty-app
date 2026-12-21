@@ -1,8 +1,9 @@
 /* app.js – UI aplikace Cesty (seznam cest, itinerář, mapa, místa, ubytování a doprava, balení, výdaje, info).
- * Čtení z Google Disku (DriveStore) nebo z lokálních souborů (vývoj). Úpravy přibudou ve fázi 3.
+ * Data z Google Disku (DriveStore) nebo z lokálních souborů (vývoj, úpravy jen jako náhled).
+ * Úpravy, ukládání a tažení jsou v edit.js, záložka Výdaje ve vydaje.js.
  */
 "use strict";
-const APP_VERSION = "0.2.0";
+const APP_VERSION = "0.3.0";
 const CFG = window.CESTY_CONFIG || {};
 const $ = s => document.querySelector(s);
 const esc = s => String(s == null ? "" : s).replace(/[&<>"']/g, c => ({"&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;"}[c]));
@@ -11,7 +12,7 @@ const TABS = [["itin", "Itinerář"], ["mapa", "Mapa"], ["mista", "Místa"], ["u
 /* Zdroj dat: na localhostu výchozí lokální soubory, jinde Google Disk; volba v Nastavení se pamatuje. */
 const IS_DEV = /^(localhost|127\.0\.0\.1|\[::1\])$/.test(location.hostname);
 const STORES = {drive: () => new DriveStore(CFG), local: () => new LocalStore(localBase(), CFG.LOCAL_DIRS || ["cesty/"])};
-const S = {store: STORES[localStorage.getItem("cesty_src") || (IS_DEV ? "local" : "drive")](), trips: [], trip: null, tab: "itin", q: "", mapDay: "", mapBl: false, placeType: "", map: null, needLogin: false};
+const S = {store: STORES[localStorage.getItem("cesty_src") || (IS_DEV ? "local" : "drive")](), trips: [], trip: null, tab: "itin", q: "", mapSel: new Set(), mapRest: false, mapWide: null, mapBl: false, rec: null, onClose: null, drag: false, dirty: false, shown: "", placeType: "", map: null, needLogin: false};
 
 function toast(msg, ms = 2500){ const t = $("#toast"); t.textContent = msg; t.classList.add("on"); clearTimeout(toast.h); toast.h = setTimeout(() => t.classList.remove("on"), ms); }
 function status(s){ $("#bStatus").textContent = s || ""; }
@@ -19,30 +20,46 @@ function status(s){ $("#bStatus").textContent = s || ""; }
 /* ===================== data ===================== */
 async function loadCached(){
   const ns = S.store.kind, recs = (await Cache.allTrips().catch(() => [])).filter(r => (r.ns || "local") === ns);
-  S.trips = recs.map(r => { try{ return {...r, t: Trip.normalize(JSON.parse(r.text))}; }catch(e){ return null; } }).filter(Boolean);
+  S.trips = [];
+  for(const r of recs) try{ r.ns = ns; r.ops = (await Cache.get(opsKey(r)).catch(() => null)) || []; rebuild(r); S.trips.push(r); }catch(e){}
 }
-async function sync(){
-  if(S.store.kind === "drive" && !S.store.hasToken()){ S.needLogin = true; route(); return; }
-  status("načítám…");
+/** Načte cesty; quiet = tichá kontrola na pozadí (jiný telefon mohl něco změnit). */
+async function sync(quiet){
+  if(S.store.kind === "drive" && !S.store.hasToken()){ if(quiet === true) return; S.needLogin = true; route(); saveStatus(); return; }
+  if(sync.on) return; sync.on = true;
+  if(quiet !== true) status("načítám…");
+  let news = "";
   try{
     const ns = S.store.kind, list = await S.store.listTrips(), out = [], errs = [];
     const old = Object.fromEntries(S.trips.map(r => [r.key, r]));
     for(const f of list){
+      const prev = old[f.key];
       try{
-        const prev = old[f.key];
-        if(prev && f.md5 && prev.md5 === f.md5){ out.push(prev); continue; }   // beze změny – nestahovat znovu
-        const text = await S.store.readTrip(f), t = Trip.normalize(JSON.parse(text));
-        const rec = {key: f.key, ns, folder: f.folder, md5: f.md5, text, fetched: Date.now()}; await Cache.putTrip(rec); out.push({...rec, t});
-      }catch(e){ if(e instanceof AuthError) throw e; errs.push(f.folder + ": " + e.message); }
+        if(prev && ((f.md5 && prev.md5 === f.md5) || (ns === "local" && prev.ops.length))){ prev.canEdit = f.canEdit; prev.dir = f.dir; out.push(prev); continue; }   // beze změny – nestahovat znovu
+        const text = await S.store.readTrip(f), rec = prev || {key: f.key, ns, ops: []}, seen = prev ? new Set(prev.t.zmeny.map(z => z.id)) : null;
+        const t0 = rec.text; rec.text = text; try{ rebuild(rec); }catch(e){ rec.text = t0; throw e; }
+        Object.assign(rec, {folder: f.folder, md5: f.md5, dir: f.dir, canEdit: f.canEdit}); await saveLocal(rec); out.push(rec);
+        if(seen){ const n = rec.t.zmeny.filter(z => !seen.has(z.id) && z.kdo !== me()); if(n.length) news = `${rec.t.meta.nazev}: ${n.length}× změna od ${[...new Set(n.map(z => z.kdo))].join(", ")} – viz Info › Změny`; }
+      }catch(e){ if(e instanceof AuthError) throw e; errs.push(f.folder + ": " + e.message); if(prev) out.push(prev); }   // při chybě nechat uloženou kopii
     }
-    for(const k of Object.keys(old)) if(!out.some(r => r.key === k)) await Cache.forgetTrip(k).catch(() => {});
-    S.trips = out; S.needLogin = false; status("");
-    if(errs.length) toast("Některé cesty nejdou načíst: " + errs.join("; "), 6000);
+    for(const k of Object.keys(old)) if(!out.some(r => r.key === k)){ if(old[k].ops.length) out.push(old[k]); else await Cache.forgetTrip(k).catch(() => {}); }
+    S.trips = out; S.needLogin = false; if(quiet !== true) status("");
+    if(errs.length) toast("Některé cesty nejdou načíst: " + errs.join("; "), 6000); else if(news) toast(news, 6000);
   }catch(e){
     if(e instanceof AuthError){ S.needLogin = true; status(""); }
-    else { status("offline"); toast("Nepodařilo se načíst – zobrazuji uloženou kopii."); }
+    else if(quiet !== true){ status("offline"); toast("Nepodařilo se načíst – zobrazuji uloženou kopii."); }
   }
-  route();
+  sync.on = false;
+  if(S.trip && S.trips.includes(S.rec)) refresh(); else if(quiet === true && !S.trip) refresh(); else route();   // otevřený formulář se nezavírá
+  if(pendingCount()) planFlush(300);
+}
+/** Překreslí aktuální pohled a zachová posun stránky; při otevřeném formuláři nebo tažení počká. */
+function refresh(){
+  if(S.drag || !$("#sheet").classList.contains("hidden")){ S.dirty = true; return; }
+  S.dirty = false; const y = scrollY, p = $(".dpanel"), py = p ? p.scrollTop : 0;
+  if(!S.trip) return renderList();
+  if(S.tab === "mapa" && S.map){ renderMapPanel(); drawMap(true); } else renderTrip();
+  scrollTo(0, y); if($(".dpanel")) $(".dpanel").scrollTop = py;
 }
 async function login(){
   try{ await S.store.signIn(); toast("Přihlášeno: " + S.store.user); await sync(); }
@@ -56,9 +73,11 @@ function openSettings(){
     <p><b>Zdroj dat:</b> ${esc(S.store.label)}</p>
     ${d ? (S.store.hasToken() ? `<button class="btn" id="sOut">Odhlásit</button>` : `<button class="btn pri" id="sIn">Přihlásit ke Google Disku</button>`) : ""}
     ${IS_DEV || !d ? `<p><button class="btn" id="sSrc">Přepnout na ${d ? "lokální soubory (vývoj)" : "Google Disk"}</button></p>` : ""}
-    <p class="muted small">Cesty se čtou ze souborů cesta.json na Google Disku, které jsou tvoje nebo ti je někdo nasdílel. Aplikace na Disk zatím nic nezapisuje.</p>
+    <p><b>Kdo upravuje v tomto telefonu:</b></p><div class="chips">${LIDE.map(k => `<button data-kdo="${esc(k)}" class="${k === me() ? "on" : ""}">${esc(k)}</button>`).join("")}</div>
+    <p class="muted small">Cesty jsou soubory cesta.json na Google Disku, které jsou tvoje nebo ti je někdo nasdílel. Úpravy se ukládají na Disk, předchozí verze zůstává ve složce kos. Bez signálu změny počkají v telefonu.</p>
     <p class="muted small">Cesty ${APP_VERSION}</p>`;
   $("#sheet").classList.remove("hidden"); $("#scrim").classList.remove("hidden");
+  $("#sheet").querySelectorAll("[data-kdo]").forEach(x => x.onclick = () => { localStorage.setItem("cesty_kdo", x.dataset.kdo); openSettings(); });
   const b = id => document.getElementById(id);
   if(b("sIn")) b("sIn").onclick = () => { closeSheet(); login(); };
   if(b("sOut")) b("sOut").onclick = () => { S.store.signOut(); closeSheet(); toast("Odhlášeno"); route(); };
@@ -71,10 +90,10 @@ function route(){
   const h = new URLSearchParams(location.hash.slice(1));
   const key = h.get("t");
   closeSheet();
-  if(!key){ S.trip = null; return renderList(); }
+  if(!key){ S.trip = S.rec = null; S.shown = ""; return renderList(); }
   const rec = S.trips.find(r => r.key === key);
-  if(!rec){ S.trip = null; return renderList(); }
-  S.trip = rec.t; S.tab = h.get("tab") || "itin";
+  if(!rec){ S.trip = S.rec = null; return renderList(); }
+  if(S.rec !== rec) S.mapSel = new Set(); S.rec = rec; S.trip = rec.t; S.tab = h.get("tab") || "itin";
   renderTrip();
 }
 
@@ -132,41 +151,44 @@ function renderItin(){
   const t = S.trip, dnes = Trip.today();
   const html = t.dny.map((d, i) => {
     const pts = Trip.dayPoints(t, d), mode = Trip.dayMode(d), u = t.ubytById[d.ubytovani], up = u && t.byId[u.misto];
-    const items = d.polozky.map(it => {
-      const p = t.byId[it.misto], name = it.nazev && p ? `${esc(it.nazev)} <span class="muted">· ${esc(p.nazev)}</span>` : esc(it.nazev || (p ? p.nazev : "?"));
-      const dop = it.doprava ? `<div class="hop">${Trip.ZPUSOB[it.doprava.zpusob] || "→"} ${it.doprava.min ? it.doprava.min + " min" : ""}${it.doprava.km ? " · " + it.doprava.km + " km" : ""}${it.doprava.poznamka ? " · " + esc(it.doprava.poznamka) : ""}</div>` : "";
-      return `<li class="it${it.hotovo ? " done" : ""}" ${p ? `data-place="${esc(p.id)}"` : ""}>
-        <div class="tc">${esc(it.cas || "")}</div>
-        <div class="ib"><div class="in"><span class="ti">${typIco(p)}</span>${name} ${blBadge(p)}</div>
+    const items = d.polozky.map((it, j) => {
+      const p = t.byId[it.misto], late = it.cas && d.polozky.slice(0, j).some(x => x.cas > it.cas), name = it.nazev && p ? `${esc(it.nazev)} <span class="muted">· ${esc(p.nazev)}</span>` : esc(it.nazev || (p ? p.nazev : "?"));
+      const dop = it.doprava ? `<div class="hop">${Trip.ZPUSOB[it.doprava.zpusob] || "→"} ${it.doprava.min ? it.doprava.min + " min" : ""}${it.doprava.km ? " · " + it.doprava.km + " km" : ""}${it.doprava.poznamka ? " · " + esc(it.doprava.poznamka) : ""}${it.doprava.overit ? ` <span class="warn">⚠️ po přesunu ověřit</span>` : ""}</div>` : "";
+      return `<li class="it${it.hotovo ? " done" : ""}" data-item="${esc(it.id)}" data-open="${esc(it.id)}">${grab("item", itemName(it))}
+        <div class="tc">${esc(it.cas || "")}${late ? `<span class="warn" title="Čas nenavazuje na pořadí">⚠️</span>` : ""}</div>
+        <div class="ib"><div class="in">${who(it)}<span class="ti">${typIco(p)}</span>${name} ${blBadge(p)}</div>
         ${it.poznamka ? `<div class="ip">${esc(it.poznamka)}</div>` : ""}${it.trvani_min ? `<div class="muted small">⏱ ${it.trvani_min} min</div>` : ""}</div></li>${dop}`;
     }).join("");
-    return `<section class="day${d.datum === dnes ? " today" : ""}" id="den-${esc(d.datum)}">
-      <div class="dh" style="--dc:${Trip.DAY_CLR[i % Trip.DAY_CLR.length]}"><b>Den ${i + 1}</b> · ${esc(Trip.fmtD(d.datum))}${d.datum === dnes ? " · <em>dnes</em>" : ""}<div class="dn">${esc(d.nazev || "")}</div></div>
+    return `<section class="day${d.datum === dnes ? " today" : ""}" id="den-${esc(d.datum)}" data-den="${esc(d.datum)}">
+      <div class="dh" style="--dc:${Trip.DAY_CLR[i % Trip.DAY_CLR.length]}">${grab("day", `Den ${i + 1}`)}<div class="dt"><b>Den ${i + 1}</b> · ${esc(Trip.fmtD(d.datum))}${d.datum === dnes ? " · <em>dnes</em>" : ""}<div class="dn">${who(d)}${esc(d.nazev || "")}</div></div>${canEdit() ? `<button class="ico2" data-day="${esc(d.datum)}" aria-label="Upravit den">✏️</button>` : ""}</div>
       ${d.poznamka ? `<p class="ip">${esc(d.poznamka)}</p>` : ""}
-      <ol class="items">${items || `<li class="muted">Bez programu</li>`}</ol>
+      <ol class="items" data-list>${items || `<li class="muted">Bez programu</li>`}</ol>
       <div class="dact">
         ${pts.length >= 2 ? `<a class="nb google" href="${Trip.links.routeGoogle(pts, mode.google)}" target="_blank" rel="noopener">Trasa Google</a><a class="nb mapy" href="${Trip.links.routeMapy(pts, mode.mapy)}" target="_blank" rel="noopener">Trasa Mapy.com</a>` : ""}
-        <a class="nb" href="${tripHash("mapa", "&den=" + d.datum)}">Na mapě</a>
+        <a class="nb" href="${tripHash("mapa", "&den=" + d.datum)}">Na mapě</a>${canEdit() ? `<button class="nb" data-add="${esc(d.datum)}">＋ Bod</button>` : ""}
       </div>
       ${up ? `<div class="stay" data-place="${esc(up.id)}">🛏️ ${esc(up.nazev)}</div>` : ""}
     </section>`;
   }).join("");
   $("#view").innerHTML = `<div class="pad">${html || `<p class="empty">Itinerář je prázdný.</p>`}</div>`;
   bindPlaces();
-  const td = document.getElementById("den-" + dnes); if(td) td.scrollIntoView({block: "start"});
+  const sk = currentKey() + "|itin"; if(S.shown !== sk){ S.shown = sk; const td = document.getElementById("den-" + dnes); if(td) td.scrollIntoView({block: "start"}); }   // na dnešek jen při otevření
 }
 
 /* ---------- Mapa ---------- */
 function destroyMap(){ if(S.map){ S.map.remove(); S.map = null; } }
 function renderMap(){
-  const t = S.trip, h = new URLSearchParams(location.hash.slice(1));
-  if(h.has("den")) S.mapDay = h.get("den");
+  const t = S.trip, h = new URLSearchParams(location.hash.slice(1)), ed = canEdit();
+  if(h.has("den")){ S.mapSel = new Set([h.get("den")]); history.replaceState(null, "", tripHash("mapa")); }
+  if(S.mapWide === null) S.mapWide = innerWidth >= 760;          // na počítači rovnou panel s body, na telefonu úzký pruh dnů
   $("#view").innerHTML = `<div class="mapwrap"><div class="mapbar">
-      <select id="mDay"><option value="">Všechny dny</option>${t.dny.map((d, i) => `<option value="${esc(d.datum)}" ${S.mapDay === d.datum ? "selected" : ""}>Den ${i + 1} · ${esc(Trip.fmtD(d.datum))}</option>`).join("")}<option value="_vse" ${S.mapDay === "_vse" ? "selected" : ""}>Všechna místa</option></select>
       <label class="chk"><input type="checkbox" id="mBl" ${S.mapBl ? "checked" : ""}> jen bezlepek</label>
-    </div><div id="map"></div></div>`;
-  $("#mDay").onchange = e => { S.mapDay = e.target.value; drawMap(); };
+      <label class="chk"><input type="checkbox" id="mRest" ${S.mapRest ? "checked" : ""}> místa mimo program</label>
+      ${ed ? `<span class="muted small hint">Nové místo: podrž prst (pravé tlačítko) v mapě</span>` : ""}
+    </div><div class="maprow"><div id="map"></div><aside class="dpanel" id="dpanel" aria-label="Dny"></aside></div></div>`;
   $("#mBl").onchange = e => { S.mapBl = e.target.checked; drawMap(); };
+  $("#mRest").onchange = e => { S.mapRest = e.target.checked; drawMap(); };
+  renderMapPanel();
   if(!window.L){ $("#map").innerHTML = `<p class="empty">Mapa se nenačetla (offline při prvním spuštění?).</p>`; return; }
   destroyMap();
   S.map = L.map("map", {zoomControl: true});
@@ -177,61 +199,88 @@ function renderMap(){
     L.tileLayer("https://tile.openstreetmap.org/{z}/{x}/{y}.png", {maxZoom: 19, attribution: '&copy; <a href="https://www.openstreetmap.org/copyright" target="_blank">OpenStreetMap</a>'}).addTo(S.map);
   }
   S.mapLayer = L.layerGroup().addTo(S.map);
+  if(ed) S.map.on("contextmenu", e => editPlace(null, {pos: {lat: +e.latlng.lat.toFixed(6), lon: +e.latlng.lng.toFixed(6)}, den: S.mapSel.size === 1 ? [...S.mapSel][0] : ""}));
   drawMap();
 }
-function pin(p, label){
-  const ty = Trip.TYPY[p.typ] || Trip.TYPY.jine;
-  return L.divIcon({className: "pin" + (p.bezlepek ? " pbl" : ""), html: `<span style="background:${ty.clr}">${label ? `<b>${label}</b>` : ty.ico}</span>`, iconSize: [30, 30], iconAnchor: [15, 15], popupAnchor: [0, -14]});
+const dayOn = d => !S.mapSel.size || S.mapSel.has(d.datum);
+const dayClr = i => Trip.DAY_CLR[i % Trip.DAY_CLR.length];
+/** Pravý panel mapy: výběr dnů (nic nevybráno = všechny barevně); široký ukazuje i body, které jde přetáhnout mezi dny. */
+function renderMapPanel(){
+  const t = S.trip, box = $("#dpanel"), w = S.mapWide; if(!box) return; box.classList.toggle("wide", w);
+  box.innerHTML = `<div class="dptop"><button class="btn sm" id="dpW" aria-expanded="${w}" title="${w ? "Zúžit panel" : "Zobrazit body dnů"}">${w ? "»" : "« body"}</button><button class="btn sm ${S.mapSel.size ? "" : "pri"}" id="dpA">Vše</button></div>
+    ${t.dny.map((d, i) => { const on = dayOn(d), td = d.datum === Trip.today(); return `<section class="dpd ${on ? "" : "off"} ${S.mapSel.has(d.datum) ? "sel" : ""}" data-den="${esc(d.datum)}" style="--dc:${dayClr(i)}">
+      <div class="dph">${w ? grab("day", `Den ${i + 1}`) : ""}<button data-sel="${esc(d.datum)}" aria-pressed="${S.mapSel.has(d.datum)}"><i></i><span><b>${w ? "Den " : ""}${i + 1}</b> ${esc(w ? Trip.fmtD(d.datum) : Trip.fmtD(d.datum).replace(/ (\d+)\. (\d+)\./, " $1.$2."))}${td ? " ●" : ""}${w && d.nazev ? `<small>${esc(d.nazev)}</small>` : ""}</span></button></div>
+      ${w ? `<ol data-list>${d.polozky.map((it, n) => `<li data-item="${esc(it.id)}">${grab("item", itemName(it))}<button data-open="${esc(it.id)}"><em>${n + 1}</em>${who(it)}${esc(itemName(it))}</button></li>`).join("") || `<li class="muted none">bez programu</li>`}</ol>` : ""}</section>`; }).join("")}`;
+  $("#dpW").onclick = () => { S.mapWide = !S.mapWide; renderMapPanel(); setTimeout(() => S.map && S.map.invalidateSize(), 60); };
+  $("#dpA").onclick = () => { S.mapSel.clear(); renderMapPanel(); drawMap(); };
+  box.querySelectorAll("[data-sel]").forEach(b => b.onclick = () => { const d = b.dataset.sel, y = box.scrollTop; S.mapSel.has(d) ? S.mapSel.delete(d) : S.mapSel.add(d); renderMapPanel(); $("#dpanel").scrollTop = y; drawMap(); });
+  box.querySelectorAll("[data-open]").forEach(b => b.onclick = () => openItem(b.dataset.open));
 }
-function drawMap(){
+/** Špendlík: barva = den, číslo = pořadí v programu dne; šedý = nevybraný den; zelený obrys = bezlepek. */
+function pin(p, label, clr, off){
+  const s = off ? 20 : 30;
+  return L.divIcon({className: "pin" + (off ? " poff" : p.bezlepek ? " pbl" : ""), html: `<span style="background:${off ? "#9aa3a8" : clr}">${off ? "" : label ? `<b>${label}</b>` : (Trip.TYPY[p.typ] || Trip.TYPY.jine).ico}</span>`, iconSize: [s, s], iconAnchor: [s / 2, s / 2], popupAnchor: [0, -s / 2]});
+}
+/** keep = po úpravě nechat výřez mapy, jak je. */
+function drawMap(keep){
   if(!S.map) return;
   const t = S.trip, lay = S.mapLayer; lay.clearLayers();
-  const bounds = [], seen = new Set();
-  const addPlace = (p, label) => {
+  const bounds = [], best = {};
+  const add = (p, label, clr, off, info, itemId) => {
     if(!Trip.hasPos(p) || (S.mapBl && !p.bezlepek)) return;
-    const mk = L.marker([p.lat, p.lon], {icon: pin(p, label)}).addTo(lay);
-    mk.bindPopup(`<b>${esc(p.nazev)}</b> ${blBadge(p)}<br>${esc((Trip.TYPY[p.typ] || Trip.TYPY.jine).txt)}${p.adresa ? "<br>" + esc(p.adresa) : ""}<div class="pnav">${navBtns(p)}</div><a href="#" class="more" data-place="${esc(p.id)}">Detail…</a>`);
-    bounds.push([p.lat, p.lon]); seen.add(p.id);
+    const mk = L.marker([p.lat, p.lon], {icon: pin(p, label, clr, off), zIndexOffset: off ? -1000 : 0, opacity: off ? .65 : 1, alt: p.nazev}).addTo(lay);
+    mk.bindPopup(`<b>${esc(p.nazev)}</b> ${blBadge(p)}<br><span class="muted">${esc((Trip.TYPY[p.typ] || Trip.TYPY.jine).txt)}${info ? " · " + esc(info) : ""}</span>${p.adresa ? "<br>" + esc(p.adresa) : ""}<div class="pnav">${navBtns(p)}</div><a href="#" class="more" ${itemId ? `data-item-open="${esc(itemId)}"` : `data-place="${esc(p.id)}"`}>Detail a úpravy…</a>`);
+    if(!off) bounds.push([p.lat, p.lon]);
   };
-  if(S.mapDay === "_vse") t.mista.forEach(p => addPlace(p));
-  else t.dny.forEach((d, i) => {
-    if(S.mapDay && S.mapDay !== d.datum) return;
-    const pts = Trip.dayPoints(t, d), clr = Trip.DAY_CLR[i % Trip.DAY_CLR.length];
-    if(!S.mapBl && pts.length >= 2) L.polyline(pts.map(p => [p.lat, p.lon]), {color: clr, weight: 4, opacity: .75, dashArray: S.mapDay ? null : "6 6"}).addTo(lay);
-    let n = 0; for(const it of d.polozky){ const p = t.byId[it.misto]; if(p && !(S.mapDay ? false : seen.has(p.id))) addPlace(p, S.mapDay ? String(++n) : ""); }
+  // jedno místo může být ve více dnech: přednost má vybraný den, pak dřívější
+  t.dny.forEach((d, i) => d.polozky.forEach((it, n) => { const p = t.byId[it.misto]; if(!p) return; const on = dayOn(d), b = best[p.id]; if(!b || (on && !b.on)) best[p.id] = {p, on, n: n + 1, i, it, dny: b ? [...b.dny, i + 1] : [i + 1]}; else if(!b.dny.includes(i + 1)) b.dny.push(i + 1); }));
+  if(!S.mapBl) for(const on of [false, true]) t.dny.forEach((d, i) => {   // nejdřív šedé, barevné nad ně
+    if(dayOn(d) !== on) return; const pts = Trip.dayPoints(t, d);
+    if(pts.length >= 2) L.polyline(pts.map(p => [p.lat, p.lon]), on ? {color: dayClr(i), weight: 4, opacity: .8} : {color: "#9aa3a8", weight: 2, opacity: .6, dashArray: "4 6", interactive: false}).addTo(lay);
   });
-  if(S.mapBl) t.mista.filter(p => p.bezlepek && !seen.has(p.id)).forEach(p => addPlace(p));
-  if(bounds.length) S.map.fitBounds(Trip.focusPoints(bounds), {padding: [30, 30], maxZoom: 16}); else S.map.setView([49.8, 15.5], 6);
+  for(const b of Object.values(best)) add(b.p, String(b.n), dayClr(b.i), !b.on, "den " + [...new Set(b.dny)].join(", "), b.it.id);
+  if(S.mapRest || S.mapBl) t.mista.filter(p => !best[p.id]).forEach(p => add(p, "", "#fff", false, "mimo program"));
+  if(!keep){ if(bounds.length) S.map.fitBounds(Trip.focusPoints(bounds), {padding: [30, 30], maxZoom: 16}); else if(!S.map._loaded) S.map.setView([49.8, 15.5], 6); }
   setTimeout(() => S.map && S.map.invalidateSize(), 50);
 }
 
 /* ---------- Místa ---------- */
 function renderPlaces(){
-  const t = S.trip, used = new Set(t.mista.map(p => p.typ));
-  const list = t.mista.filter(p => !S.placeType || (S.placeType === "_bl" ? p.bezlepek : p.typ === S.placeType));
+  const t = S.trip, used = new Set(t.mista.map(p => p.typ)), ed = canEdit();
+  const ok = p => !S.placeType || (S.placeType === "_bl" ? p.bezlepek : p.typ === S.placeType);
   const chips = [["", "Vše"], ["_bl", "🌾 Bezlepek"], ...Object.entries(Trip.TYPY).filter(([k]) => used.has(k)).map(([k, v]) => [k, v.ico + " " + v.txt])];
+  const row = (p, it) => `<div class="pl" ${it ? `data-item="${esc(it.id)}" data-open="${esc(it.id)}"` : `data-upl="${esc(p.id)}" data-place="${esc(p.id)}"`}>${grab(it ? "item" : "place", p.nazev)}${thumb(p)}<div class="ib"><div class="in">${who(it && it.zmeneno > (p.zmeneno || "") ? it : p)}${esc(p.nazev)} ${blBadge(p)}</div>
+      <div class="muted small">${[it && it.cas, (Trip.TYPY[p.typ] || Trip.TYPY.jine).txt, p.adresa].filter(Boolean).map(esc).join(" · ")}</div>${p.bezlepek && p.bezlepek.poznamka ? `<div class="ip">${esc(p.bezlepek.poznamka)}</div>` : ""}</div></div>`;
+  const {days, rest} = Trip.placesByDay(t), hid = S.placeClosed = S.placeClosed || new Set();
+  const grp = (key, head, clr, body, n) => `<section class="day pg ${hid.has(key) ? "shut" : ""}" data-den="${esc(key)}"><div class="dh" style="--dc:${clr}">${key ? grab("day", head.replace(/<.*/, "")) : ""}<button class="dt fold" data-fold="${esc(key)}" aria-expanded="${!hid.has(key)}"><b>${head}</b> <small class="muted">${n}</small></button></div><div data-list>${body}</div></section>`;
   $("#view").innerHTML = `<div class="pad"><div class="chips">${chips.map(([k, txt]) => `<button data-pt="${k}" class="${S.placeType === k ? "on" : ""}">${txt}</button>`).join("")}</div>
-    ${list.map(p => `<div class="card place" data-place="${esc(p.id)}"><div class="in"><span class="ti">${typIco(p)}</span>${esc(p.nazev)} ${blBadge(p)}</div>
-      ${p.adresa ? `<div class="muted small">${esc(p.adresa)}</div>` : ""}${p.bezlepek && p.bezlepek.poznamka ? `<div class="ip">${esc(p.bezlepek.poznamka)}</div>` : ""}</div>`).join("") || `<p class="empty">Žádná místa.</p>`}</div>`;
+    ${ed ? `<div class="fbtn top"><button class="btn pri" id="pAdd">＋ Nové místo</button></div>` : ""}
+    ${days.map(({den, i, radky}) => { const l = radky.filter(r => ok(r.p)), u = t.ubytById[den.ubytovani], up = u && t.byId[u.misto]; if(S.placeType && !l.length) return "";
+      return grp(den.datum, `Den ${i + 1} <span>· ${esc(Trip.fmtD(den.datum))}${den.nazev ? " · " + esc(den.nazev) : ""}</span>`, dayClr(i), (l.map(r => row(r.p, r.it)).join("") || `<p class="muted none">Bez míst${ed ? " – přetáhni sem bod" : ""}</p>`) + (up && !S.placeType ? `<div class="stay" data-place="${esc(up.id)}">🛏️ ${esc(up.nazev)}</div>` : ""), l.length); }).join("")}
+    ${(() => { const l = rest.filter(ok); return l.length || !S.placeType ? grp("", "Mimo program", "#9aa3a8", l.map(p => row(p)).join("") || `<p class="muted none">Všechna místa jsou v programu.</p>`, l.length) : ""; })()}</div>`;
   document.querySelectorAll("[data-pt]").forEach(b => b.onclick = () => { S.placeType = b.dataset.pt; renderPlaces(); });
-  bindPlaces();
+  document.querySelectorAll("[data-fold]").forEach(b => b.onclick = () => { const k = b.dataset.fold; hid.has(k) ? hid.delete(k) : hid.add(k); b.closest(".pg").classList.toggle("shut"); b.setAttribute("aria-expanded", !hid.has(k)); });
+  if($("#pAdd")) $("#pAdd").onclick = () => editPlace(null);
+  bindPlaces(); loadThumbs($("#view"));
 }
 
 /* ---------- Ubytování a doprava ---------- */
+const edBtn = (k, id) => canEdit() ? `<button class="${id ? "ico2" : "btn sm"}" data-ed="${k}" data-id="${esc(id)}" aria-label="${id ? "Upravit" : "Přidat"}">${id ? "✏️" : "＋ Přidat"}</button>` : "";
 function renderStay(){
   const t = S.trip;
   const stays = t.ubytovani.map(u => { const p = t.byId[u.misto] || {nazev: u.misto};
-    return `<div class="card"><div class="in">🛏️ <b>${esc(p.nazev)}</b></div>
+    return `<div class="card"><div class="in">${who(u)}🛏️ <b>${esc(p.nazev)}</b>${edBtn("stay", u.id)}</div>
       <div>${esc(Trip.fmtD(u.od))} ${esc(u.checkin || "")} → ${esc(Trip.fmtD(u.do))} ${esc(u.checkout || "")}</div>
       ${u.rezervace ? `<div class="muted small">Rezervace: ${esc(u.rezervace)}</div>` : ""}${u.kontakt ? `<div class="small">☎ <a href="tel:${esc(u.kontakt.replace(/\s/g, ""))}">${esc(u.kontakt)}</a></div>` : ""}
       ${u.cena != null ? `<div class="small">${esc(Trip.money(u.cena, u.mena || t.meta.mena))} · ${u.zaplaceno ? "zaplaceno" : "<b>nezaplaceno</b>"}</div>` : ""}
       ${u.poznamka ? `<div class="ip">${esc(u.poznamka)}</div>` : ""}<div class="pnav">${navBtns(p)}</div></div>`; }).join("");
   const dt = s => s ? `${Trip.fmtD(s.slice(0, 10))} ${s.slice(11, 16)}` : "";
   const trans = [...t.doprava].sort((a, b) => String(a.odjezd).localeCompare(String(b.odjezd))).map(x => `<div class="card">
-      <div class="in">${Trip.DOPRAVA[x.typ] || "🧭"} <b>${esc(x.odkud || "")} → ${esc(x.kam || "")}</b></div>
+      <div class="in">${Trip.DOPRAVA[x.typ] || "🧭"} <b>${esc(x.odkud || "")} → ${esc(x.kam || "")}</b>${edBtn("trans", x.id)}</div>
       <div>${esc(dt(x.odjezd))}${x.prijezd ? " – " + esc(dt(x.prijezd)) : ""}${x.cislo ? " · " + esc(x.cislo) : ""}</div>
       ${x.rezervace ? `<div class="muted small">Rezervace: ${esc(x.rezervace)}</div>` : ""}${x.poznamka ? `<div class="ip">${esc(x.poznamka)}</div>` : ""}</div>`).join("");
-  $("#view").innerHTML = `<div class="pad"><h2>Ubytování</h2>${stays || `<p class="empty">Bez ubytování.</p>`}<h2>Doprava</h2>${trans || `<p class="empty">Bez dopravy.</p>`}</div>`;
+  $("#view").innerHTML = `<div class="pad"><h2>Ubytování ${edBtn("stay", "")}</h2>${stays || `<p class="empty">Bez ubytování.</p>`}<h2>Doprava ${edBtn("trans", "")}</h2>${trans || `<p class="empty">Bez dopravy.</p>`}</div>`;
+  document.querySelectorAll("[data-ed]").forEach(b => b.onclick = () => (b.dataset.ed === "stay" ? editStay : editTransport)(b.dataset.id || null));
 }
 
 /* ---------- Balení ---------- */
@@ -239,53 +288,72 @@ function renderPack(){
   const t = S.trip, by = {};
   for(const b of t.baleni) (by[b.kategorie || "Ostatní"] = by[b.kategorie || "Ostatní"] || []).push(b);
   const done = t.baleni.filter(b => b.zabaleno).length;
-  $("#view").innerHTML = `<div class="pad"><p class="muted">Zabaleno ${done} z ${t.baleni.length}. Odškrtávání v telefonu přibude s ukládáním (fáze 3).</p>
-    ${Object.entries(by).map(([k, arr]) => `<h2>${esc(k)}</h2><ul class="pack">${arr.map(b => `<li class="${b.zabaleno ? "done" : ""}"><span class="cb">${b.zabaleno ? "☑" : "☐"}</span>${esc(b.polozka)}${b.pocet > 1 ? ` ×${b.pocet}` : ""} <span class="who">${esc(b.kdo === "vsichni" ? "všichni" : b.kdo || "")}</span></li>`).join("")}</ul>`).join("") || `<p class="empty">Seznam je prázdný – požádej Claude o návrh podle šablony.</p>`}</div>`;
-}
-
-/* ---------- Výdaje ---------- */
-function renderExp(){
-  const t = S.trip, e = Trip.expenses(t), lidi = t.meta.cestovatele;
-  const curs = Object.keys(e.sum);
-  const bal = curs.map(c => `<table class="bal"><tr><th>${esc(c)}</th><th>zaplatil</th><th>podíl</th><th>saldo</th></tr>${lidi.map(p => { const pa = e.paid[p + "|" + c] || 0, ow = e.owe[p + "|" + c] || 0, s = pa - ow;
-    return `<tr><td>${esc(p)}</td><td>${Trip.money(pa)}</td><td>${Trip.money(ow)}</td><td class="${s >= 0 ? "pos" : "neg"}">${s >= 0 ? "+" : ""}${Trip.money(s)}</td></tr>`; }).join("")}</table>`).join("");
-  $("#view").innerHTML = `<div class="pad"><h2>Celkem</h2><p>${curs.map(c => `<b>${Trip.money(e.sum[c], c)}</b>`).join(" · ") || "0"}</p>${bal}
-    <h2>Položky</h2>${[...t.vydaje].sort((a, b) => String(b.datum).localeCompare(String(a.datum))).map(v => `<div class="card row"><div><div>${esc(v.popis)}</div><div class="muted small">${esc(Trip.fmtD(v.datum))} · ${esc(v.zaplatil || "")}${v.za_koho && v.za_koho.length ? " → " + v.za_koho.map(esc).join(", ") : ""}</div></div><b>${Trip.money(+v.castka || 0, v.mena || t.meta.mena)}</b></div>`).join("") || `<p class="empty">Zatím žádné výdaje.</p>`}</div>`;
+  $("#view").innerHTML = `<div class="pad"><p class="muted">Zabaleno ${done} z ${t.baleni.length}. </p>${canEdit() ? `<div class="fbtn top"><button class="btn pri" id="bAdd">＋ Položka</button></div>` : ""}
+    ${Object.entries(by).map(([k, arr]) => `<h2>${esc(k)}</h2><ul class="pack">${arr.map(b => `<li class="${b.zabaleno ? "done" : ""}"><button class="cb" data-chk="${esc(b.id)}" aria-pressed="${!!b.zabaleno}" aria-label="Zabaleno">${b.zabaleno ? "☑" : "☐"}</button><span class="bt" data-pack="${esc(b.id)}">${who(b)}${esc(b.polozka)}${b.pocet > 1 ? ` ×${b.pocet}` : ""}</span> <span class="who">${esc(b.kdo === "vsichni" ? "všichni" : b.kdo || "")}</span></li>`).join("")}</ul>`).join("") || `<p class="empty">Seznam je prázdný – požádej Claude o návrh podle šablony.</p>`}</div>`;
+  if(!canEdit()) return; $("#bAdd").onclick = () => editPack(null);
+  document.querySelectorAll("[data-pack]").forEach(b => b.onclick = () => editPack(b.dataset.pack));
+  document.querySelectorAll("[data-chk]").forEach(b => b.onclick = () => { const x = t.baleni.find(y => y.id === b.dataset.chk); edit({op: "set", col: "baleni", id: x.id, set: {zabaleno: !x.zabaleno}, popis: `${x.zabaleno ? "vybaleno" : "zabaleno"}: ${x.polozka}`}); });
 }
 
 /* ---------- Info ---------- */
 function renderInfo(){
-  const t = S.trip, m = t.meta;
+  const t = S.trip, m = t.meta, lk = "cesty_videno|" + currentKey(), last = localStorage.getItem(lk) || "";
+  if(S.shown !== lk){ S.shown = lk; S.lastSeen = last; localStorage.setItem(lk, new Date().toISOString()); } const lastX = S.lastSeen;
   $("#view").innerHTML = `<div class="pad"><div class="card"><div class="tn">${esc(m.nazev)}</div><div>${esc(Trip.fmtRange(m.od, m.do))} · ${esc(m.stav)}</div>
       <div>👥 ${m.osoby.map(o => { const a = Trip.age(o, m.od); return esc(o.jmeno) + (a != null ? ` <span class="muted">(${a} let)</span>` : ""); }).join(", ")}</div>${m.popis ? `<p>${esc(m.popis)}</p>` : ""}
-      ${m.aktivity && m.aktivity.length ? `<div class="muted small">Aktivity: ${m.aktivity.map(esc).join(", ")}</div>` : ""}</div>
-    ${t.k_overeni.length ? `<h2>K ověření</h2><ul class="chk">${t.k_overeni.map(x => `<li>⚠️ ${esc(x)}</li>`).join("")}</ul>` : ""}
+      ${m.aktivity && m.aktivity.length ? `<div class="muted small">Aktivity: ${m.aktivity.map(esc).join(", ")}</div>` : ""}${canEdit() ? `<div class="fbtn"><button class="btn sm" id="iC">Jména cestovatelů</button><button class="btn sm" id="iPo">Poznámky</button></div>` : ""}</div>
+    ${t.k_overeni.length ? `<h2>K ověření</h2><ul class="chk">${t.k_overeni.map((x, i) => `<li>${canEdit() ? `<button class="cb" data-ov="${i}" aria-label="Ověřeno">☐</button>` : "⚠️"} ${esc(x)}</li>`).join("")}</ul>` : ""}
     ${t.poznamky ? `<h2>Poznámky</h2><div class="card pre">${esc(t.poznamky)}</div>` : ""}
-    <p class="foot">Upraveno ${esc(m.upraveno || "?")} · ${esc(m.upravil || "")}</p></div>`;
+    <h2>Změny</h2>${t.zmeny.length ? `<ul class="log">${[...t.zmeny].reverse().slice(0, 60).map(z => `<li class="${z.cas > lastX && z.kdo !== me() ? "new" : ""}">${who({pridal: z.kdo})}<span>${esc(z.popis)}</span><small class="muted">${esc(fmtTime(z.cas))}</small></li>`).join("")}</ul>` : `<p class="muted">Zatím žádné úpravy z aplikace.</p>`}
+    <p class="foot">Upraveno ${esc(fmtTime(m.upraveno) || "?")} · ${esc(m.upravil || "")}</p></div>`;
+  if(!canEdit()) return;
+  document.querySelectorAll("[data-ov]").forEach(b => b.onclick = async () => { const x = t.k_overeni[+b.dataset.ov]; if((await ask("Ověřeno?", x, [["ano", "Ano, odebrat ze seznamu"], ["ne", "Zrušit"]])) === "ano") edit({op: "check", text: x, popis: `ověřeno: ${x.slice(0, 90)}`}); });
+  $("#iPo").onclick = async () => { const f = await form("Poznámky", [{k: "poznamky", label: "Text", type: "area"}], {poznamky: t.poznamky}); if(f && has(f.set)) edit({op: "root", set: f.set, popis: "upraveny poznámky"}); };
+  $("#iC").onclick = async () => { const l = m.cestovatele, f = await form("Jména cestovatelů", l.map((n, i) => ({k: "c" + i, label: n, req: true, hint: i ? "" : "změní se i v balení a výdajích"})), Object.fromEntries(l.map((n, i) => ["c" + i, n]))); if(!f) return;
+    const n = l.map((x, i) => f.set["c" + i] || x); if(new Set(n).size !== n.length) return toast("Jména se nesmí opakovat."); const o = l.map((x, i) => ({op: "rename", z: x, na: n[i], popis: `cestovatel ${x} → ${n[i]}`})).filter(x => x.z !== x.na); if(o.length) edit(o); };
 }
 
 /* ===================== detail místa (spodní panel) ===================== */
-function bindPlaces(){ document.querySelectorAll("#view [data-place]").forEach(el => el.onclick = e => { if(e.target.closest("a")) return; openPlace(el.dataset.place); }); }
-function openPlace(id){
+function bindPlaces(){
+  const v = $("#view"), on = (sel, fn) => v.querySelectorAll(sel).forEach(el => el.onclick = e => { if(e.target.closest("a, [data-h]")) return; fn(el.dataset); });
+  on("[data-place]", d => openPlace(d.place)); on("[data-open]", d => openItem(d.open)); on("[data-add]", d => editItem(null, d.add)); on("[data-day]", d => editDay(d.day));
+}
+/** Detail bodu programu; bod bez místa otevře rovnou úpravu. */
+function openItem(id){ const f = Trip.findItem(S.trip, id); if(!f) return; if(S.trip.byId[f.it.misto]) openPlace(f.it.misto, id); else if(canEdit()) editItem(id); }
+function openPlace(id, itemId){
   const t = S.trip, p = t.byId[id]; if(!p) return;
   const ty = Trip.TYPY[p.typ] || Trip.TYPY.jine, b = p.bezlepek;
+  const fi = itemId && Trip.findItem(t, itemId), ed = canEdit();
   const inDays = t.dny.map((d, i) => d.polozky.some(it => it.misto === id) ? `Den ${i + 1} (${Trip.fmtD(d.datum)})` : null).filter(Boolean);
-  $("#sheet").innerHTML = `<div class="grip"></div><h3>${ty.ico} ${esc(p.nazev)}</h3><div class="muted">${esc(ty.txt)}${inDays.length ? " · " + esc(inDays.join(", ")) : ""}</div>
+  $("#sheet").innerHTML = `<div class="grip"></div><div class="ph">${thumb(p, "big")}<div><h3>${who(p)}${ty.ico} ${esc(p.nazev)}</h3><div class="muted">${esc(ty.txt)}${inDays.length ? " · " + esc(inDays.join(", ")) : ""}</div></div></div>
+    ${ed ? `<div class="fbtn top">${fi ? `<button class="btn ${fi.it.hotovo ? "pri" : ""}" data-do="done">${fi.it.hotovo ? "✓ Hotovo" : "○ Hotovo"}</button><button class="btn" data-do="item">✏️ Bod / přesun</button>` : `<button class="btn" data-do="add">＋ Do programu</button>`}<button class="btn" data-do="place">✏️ Místo</button><button class="btn" data-do="photo">🖼️ Foto</button></div>` : ""}
+    ${fi && fi.it.poznamka ? `<p class="ip">${esc(fi.it.poznamka)}</p>` : ""}
     ${b ? `<div class="blbox ${Trip.BL[b.uroven] ? Trip.BL[b.uroven].cls : ""}"><b>🌾 ${esc((Trip.BL[b.uroven] || {txt: b.uroven}).txt)}</b>${b.poznamka ? "<br>" + esc(b.poznamka) : ""}<div class="small">Zdroj: ${esc(b.zdroj || "?")} · ${b.overeno ? "ověřeno " + esc(b.overeno) : "<b>neověřeno</b>"}</div></div>` : ""}
     ${p.adresa ? `<p>📍 ${esc(p.adresa)}</p>` : ""}${p.oteviraci_doba ? `<p>🕘 ${esc(p.oteviraci_doba)}</p>` : ""}${p.cena ? `<p>💶 ${esc(p.cena)}</p>` : ""}
     ${p.telefon ? `<p>☎ <a href="tel:${esc(p.telefon.replace(/\s/g, ""))}">${esc(p.telefon)}</a></p>` : ""}${p.web ? `<p>🌐 <a href="${esc(p.web)}" target="_blank" rel="noopener">${esc(p.web.replace(/^https?:\/\//, ""))}</a></p>` : ""}
-    ${p.poznamka ? `<p class="ip">${esc(p.poznamka)}</p>` : ""}<div class="pnav big">${navBtns(p)}</div>`;
-  $("#sheet").classList.remove("hidden"); $("#scrim").classList.remove("hidden");
+    ${p.poznamka ? `<p class="ip">${esc(p.poznamka)}</p>` : ""}<div class="pnav big">${navBtns(p)}</div>${p.foto && /^https:/.test(p.foto.zdroj || "") ? `<p class="muted small">Foto: <a href="${esc(p.foto.zdroj)}" target="_blank" rel="noopener">${esc(p.foto.autor || "zdroj")}</a></p>` : ""}`;
+  $("#sheet").classList.remove("hidden"); $("#scrim").classList.remove("hidden"); $("#sheet").scrollTop = 0; loadThumbs($("#sheet"));
+  const act = {done: () => { closeSheet(); edit({op: "item", id: itemId, set: {hotovo: !fi.it.hotovo}, popis: `${itemName(fi.it)}: ${fi.it.hotovo ? "vráceno" : "hotovo"}`}); }, item: () => editItem(itemId), place: () => editPlace(id), photo: () => editPhoto(id),
+    add: async () => { const r = await form(`${p.nazev} do programu`, [{k: "den", label: "Den", type: "sel", opts: dayOpts().slice(1)}, {k: "cas", label: "Čas", type: "time"}], {den: ""}); if(r) edit({op: "item", id: Trip.newId("b"), novy: true, den: r.set.den || t.dny[0].datum, set: {misto: id, ...(r.set.cas ? {cas: r.set.cas} : {})}, popis: `${p.nazev} → ${dayName(r.set.den || t.dny[0].datum)}`}); }};
+  $("#sheet").querySelectorAll("[data-do]").forEach(b => b.onclick = () => act[b.dataset.do]());
 }
-function closeSheet(){ $("#sheet").classList.add("hidden"); $("#scrim").classList.add("hidden"); }
+function closeSheet(){
+  $("#sheet").classList.add("hidden"); $("#scrim").classList.add("hidden"); $("#sheet").oninput = null;
+  const f = S.onClose; S.onClose = null; if(f) f(); if(S.dirty) setTimeout(() => S.dirty && refresh(), 0);
+}
 
 /* ===================== start ===================== */
 $("#bBack").onclick = () => go("#");
-$("#bSync").onclick = () => S.needLogin ? login() : sync();
+$("#bSync").onclick = () => S.store.kind === "drive" && !S.store.hasToken() ? login() : sync();
 $("#bSet").onclick = openSettings;
 $("#scrim").onclick = closeSheet;
 $("#tabs").onclick = e => { const b = e.target.closest("[data-tab]"); if(b) go(tripHash(b.dataset.tab)); };
-document.addEventListener("click", e => { const a = e.target.closest("a.more[data-place]"); if(a){ e.preventDefault(); openPlace(a.dataset.place); } });
-window.addEventListener("hashchange", route);
+document.addEventListener("click", e => { const a = e.target.closest("a.more"); if(a){ e.preventDefault(); a.dataset.itemOpen ? openItem(a.dataset.itemOpen) : openPlace(a.dataset.place); } });
+window.addEventListener("hashchange", () => { route(); scrollTo(0, 0); });
+initDrag();
+// změny ostatních: při návratu do aplikace a každé 2 minuty, dokud je otevřená; při odchodu se hned uloží vlastní změny
+document.addEventListener("visibilitychange", () => { if(document.hidden){ if(pendingCount()) flushAll(); } else if(S.store.kind === "drive") sync(true); });
+setInterval(() => { if(!document.hidden && S.store.kind === "drive" && S.store.hasToken()) sync(true); }, 120000);
+window.addEventListener("online", () => { if(pendingCount()) planFlush(500); });
 if("serviceWorker" in navigator) navigator.serviceWorker.register("sw.js").catch(() => {});
 (async () => { await loadCached(); route(); await sync(); })();

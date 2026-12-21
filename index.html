@@ -5,12 +5,12 @@
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content">
 <meta name="theme-color" content="#0f6e6a">
 <meta name="color-scheme" content="light dark">
-<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' https://unpkg.com https://accounts.google.com/gsi/client; style-src 'self' 'unsafe-inline' https://unpkg.com https://accounts.google.com/gsi/style; img-src 'self' blob: data: https:; connect-src 'self' https://unpkg.com https://www.googleapis.com https://accounts.google.com https://oauth2.googleapis.com https://api.mapy.com https://tile.openstreetmap.org; frame-src https://accounts.google.com; worker-src 'self'; manifest-src 'self'; base-uri 'self'; form-action 'none'">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'wasm-unsafe-eval' https://unpkg.com https://accounts.google.com/gsi/client; style-src 'self' 'unsafe-inline' https://unpkg.com https://accounts.google.com/gsi/style; img-src 'self' blob: data: https:; connect-src 'self' https://unpkg.com https://www.googleapis.com https://accounts.google.com https://oauth2.googleapis.com https://api.mapy.com https://tile.openstreetmap.org https://nominatim.openstreetmap.org https://commons.wikimedia.org https://upload.wikimedia.org https://thumb.wikimedia.org; frame-src https://accounts.google.com; worker-src 'self'; manifest-src 'self'; base-uri 'self'; form-action 'none'">
 <title>Cesty</title>
 <!--
   Cesty – mobilní aplikace (PWA) projektu 23_Cesty: itinerář po dnech, mapa, bezlepková místa, ubytování, balení, výdaje.
   Data: složky cest s cesta.json (formát SCHEMA_cesta.md). Kód je statický, data cest v něm nejsou.
-  Soubory: config.js · trip.js (formát, odkazy) · store.js (čtení, offline cache) · app.js (UI) · sw.js (offline)
+  Soubory: config.js · trip.js (formát, odkazy) · store.js (Disk, offline cache) · edit.js (úpravy, ukládání, tažení) · vydaje.js (rozpočet, import) · app.js (UI) · sw.js (offline)
 -->
 <link rel="manifest" href="manifest.webmanifest">
 <link rel="icon" type="image/png" href="icons/icon-192.png">
@@ -35,6 +35,8 @@
 <script src="config.js"></script>
 <script src="trip.js"></script>
 <script src="store.js"></script>
+<script src="edit.js"></script>
+<script src="vydaje.js"></script>
 <script src="app.js"></script>
 </body>
 </html>
